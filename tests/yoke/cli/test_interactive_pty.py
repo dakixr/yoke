@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import closing
 import os
+import re
 import select
 import threading
 from typing import cast
@@ -21,7 +22,9 @@ from yoke.cli.interactive.prompt.app import run_prompt_toolkit_cli
 from .terminal_daemon_support import terminal as terminal
 
 
-def test_interactive_pty_renders_banner_and_exits(terminal, tmp_path, monkeypatch):
+def test_interactive_pty_renders_banner_and_tracks_session_title(
+    terminal, tmp_path, monkeypatch
+):
     master, slave = os.openpty()
     rendered = bytearray()
     ready = threading.Event()
@@ -42,7 +45,15 @@ def test_interactive_pty_renders_banner_and_exits(terminal, tmp_path, monkeypatc
         session.app.pre_run_callables.append(started)
 
     def drive():
-        sent = False
+        steps = iter(
+            [
+                (b"\x1b]2;Saved title\x07", b"/title Renamed session\r"),
+                (b"\x1b]2;Renamed session\x07", b"/new\r"),
+                (b"\x1b]2;yoke\x07", b"First prompt\r"),
+                (b"\x1b]2;First prompt\x07", b"exit\r"),
+            ]
+        )
+        step = next(steps, None)
         while not stopped.is_set() or select.select([master], [], [], 0)[0]:
             if select.select([master], [], [], 0.05)[0]:
                 chunk = os.read(master, 65536)
@@ -51,16 +62,17 @@ def test_interactive_pty_renders_banner_and_exits(terminal, tmp_path, monkeypatc
                 rendered.extend(chunk)
             # pre_run happens before raw input attaches. Wait for the first
             # render to enable bracketed paste so entering raw mode cannot
-            # flush our exit command. Check on every tick, not just output.
+            # flush our first command. Check on every tick, not just output.
             if (
-                application_ready.is_set()
-                and __version__.encode() in rendered
+                step is not None
+                and application_ready.is_set()
                 and b"\x1b[?2004h" in rendered
-                and not sent
+                and step[0] in rendered
             ):
-                ready.set()
-                os.write(master, b"exit\r")
-                sent = True
+                os.write(master, step[1])
+                step = next(steps, None)
+                if step is None:
+                    ready.set()
 
     try:
         with (
@@ -70,8 +82,12 @@ def test_interactive_pty_renders_banner_and_exits(terminal, tmp_path, monkeypatc
         ):
             monkeypatch.setattr("sys.stdout", stdout)
             backend = terminal.backend("pty-smoke", root=tmp_path)
+            backend.title("Saved\n  \x1b\x07\x9ctitle", [])
             output = Vt100_Output(
-                stdout, lambda: Size(rows=24, columns=100), enable_cpr=False
+                stdout,
+                lambda: Size(rows=24, columns=100),
+                term="xterm",
+                enable_cpr=False,
             )
             worker = threading.Thread(target=drive, daemon=True)
             worker.start()
@@ -94,6 +110,13 @@ def test_interactive_pty_renders_banner_and_exits(terminal, tmp_path, monkeypatc
             assert __version__.encode() in rendered
             assert b"\x1b[?2004h" in rendered
             assert b"\x1b[?2004l" in rendered
+            assert re.findall(rb"\x1b\]2;([^\x07]*)\x07", rendered) == [
+                b"Saved title",
+                b"Renamed session",
+                b"yoke",
+                b"First prompt",
+                b"",
+            ]
     finally:
         os.close(master)
         os.close(slave)

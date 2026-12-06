@@ -315,6 +315,14 @@ def run_prompt_toolkit_cli(  # noqa: C901
             state.messages = messages
         invalidate_prompt()
 
+    def update_title(session_id: str, title: str | None) -> None:
+        with state_lock:
+            session = session_ref.value
+            if session.id != session_id or session.title == title:
+                return
+            session.record.title = title
+        invalidate_prompt()
+
     def update_view(view) -> None:
         with state_lock:
             state.view = view
@@ -328,6 +336,7 @@ def run_prompt_toolkit_cli(  # noqa: C901
         output=renderer.print_agent_output,
         notice=lambda text: scrollback.emit("notice", text),
         messages=remote_messages,
+        on_title=update_title,
     ):
         initialize_prompt_toolkit_session(
             state=state,

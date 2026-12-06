@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+import re
 from threading import Lock
 from typing import TYPE_CHECKING, Any
 
@@ -15,8 +16,12 @@ from yoke.cli.interactive.prompt.scrollback import BatchedScrollback
 
 if TYPE_CHECKING:
     from prompt_toolkit import PromptSession
+    from prompt_toolkit.application import Application
     from prompt_toolkit.completion import Completer
     from prompt_toolkit.key_binding import KeyBindingsBase
+
+
+_TITLE_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +38,7 @@ class PromptLifecycleConfig:
     process_submission: Callable[[str, str], None]
     persist_exit: Callable[[], None]
     request_exit: Callable[[], None]
+    session_title: Callable[[], str | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +67,22 @@ class PersistentPromptLifecycle:
         """Run exactly one prompt-toolkit application instance."""
         self._configure_session()
         app = self._config.prompt_session.app
+        get_title = self._config.session_title
+        last_title: str | None = None
+
+        def sync_title(app: Application[str]) -> None:
+            nonlocal last_title
+            if get_title is None:
+                return
+            title = " ".join((get_title() or "").split())
+            title = _TITLE_CONTROL_CHARS.sub("", title).strip() or "yoke"
+            if title != last_title:
+                app.output.set_title(title)
+                app.output.flush()
+                last_title = title
+
+        if get_title is not None:
+            app.after_render += sync_title
         try:
             result = app.run(pre_run=self._start_background_tasks)
         except (EOFError, KeyboardInterrupt):
@@ -72,8 +94,15 @@ class PersistentPromptLifecycle:
             self._persist_after_abrupt_exit()
             return 0
         finally:
-            self._config.scrollback.close()
-            self._submission_executor.shutdown(wait=True, cancel_futures=True)
+            try:
+                if get_title is not None:
+                    app.after_render -= sync_title
+                if last_title is not None:
+                    app.output.clear_title()
+                    app.output.flush()
+            finally:
+                self._config.scrollback.close()
+                self._submission_executor.shutdown(wait=True, cancel_futures=True)
         del result
         return 0
 

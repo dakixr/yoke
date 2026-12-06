@@ -51,6 +51,10 @@ Yoke picks one of two interactive modes:
 | Full-screen | stdout is a terminal | prompt-toolkit editor, bottom toolbar, inspectors, `/tree` and `/queue` |
 | Basic | stdout is not a terminal | Reads lines. Lines sent during a turn are queued. `Ctrl+C`, `exit` or `quit` stops the turn and exits. |
 
+In full-screen mode, Yoke sets the terminal title to the active session title,
+or `yoke` if the session has no title. It clears the title on exit. Your
+terminal decides whether to show the title on the tab, the window, or both.
+
 Type `exit` or `quit` to leave either mode. Run `/help` for the slash commands
 and `/shortcuts` or `?` for the keyboard shortcuts in the current mode.
 

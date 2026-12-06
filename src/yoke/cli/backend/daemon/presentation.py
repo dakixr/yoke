@@ -34,7 +34,7 @@ class DaemonSessionRecord:
 
 
 class DaemonActiveSession:
-    """Session metadata refreshed explicitly before commands read it."""
+    """Session metadata cached by the terminal."""
 
     def __init__(self, backend: DaemonSessionBackend, data: SessionInfo) -> None:
         self.backend = backend
@@ -45,7 +45,6 @@ class DaemonActiveSession:
 
     def update(self, data: SessionInfo) -> None:
         self.root = Path(data.location.directory)
-        self.title = data.title
         self.database_path = Path(data.database_path) if data.database_path else None
         self.record = DaemonSessionRecord(
             title=data.title,
@@ -59,6 +58,10 @@ class DaemonActiveSession:
             entry_count=data.tree.entry_count,
             leaf_id=data.tree.leaf_id,
         )
+
+    @property
+    def title(self) -> str | None:
+        return self.record.title
 
     def refresh(self) -> None:
         self.update(

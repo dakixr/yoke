@@ -274,7 +274,7 @@ def run_prompt_toolkit_event_loop(
     state_lock: Lock,
     scrollback_console,
     provider_model_text: Callable[[], str | None] | str | None,
-    session_title_text: Callable[[], str | None] | str | None,
+    session_title_text: Callable[[], str | None],
     spinner_frames: tuple[str, ...],
     root_label: str,
     request_exit: Callable[[], None],
@@ -350,5 +350,6 @@ def run_prompt_toolkit_event_loop(
             process_submission=process_submission,
             persist_exit=persist_exit,
             request_exit=request_exit,
+            session_title=session_title_text,
         )
     )

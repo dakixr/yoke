@@ -35,6 +35,7 @@ class SessionObserver:
         output: Callable[[str], None],
         notice: Callable[[str], None],
         messages: Callable[[list[Message]], None],
+        on_title: Callable[[str, str | None], None] | None = None,
     ) -> None:
         self.backend = backend
         self.renderer = renderer
@@ -42,6 +43,7 @@ class SessionObserver:
         self.output = output
         self.notice = notice
         self.messages = messages
+        self.on_title = on_title
         self._prompts: dict[str, str] = {}
         self._renderers: dict[str, EventRenderer] = {}
         self._worker: Thread | None = None
@@ -75,6 +77,16 @@ class SessionObserver:
 
     def _event(self, event: BackendEvent) -> None:
         payload, kind = event["payload"], event["type"]
+        if kind == "session.updated" and self.on_title is not None:
+            session_id = payload.get("sessionID")
+            title = payload.get("title")
+            if (
+                isinstance(session_id, str)
+                and "title" in payload
+                and (title is None or isinstance(title, str))
+            ):
+                self.on_title(session_id, title)
+            return
         input_id = payload.get("inputID")
         if not isinstance(input_id, str) or payload.get(
             "renderedLocally", self.backend.owns_input(input_id)
