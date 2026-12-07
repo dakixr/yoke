@@ -3,26 +3,35 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
-from yoke.agent.persistence.io import read_agent_state_snapshot
-from yoke.agent.persistence.io import write_agent_state_snapshot
+from yoke.agent.persistence.io import (
+    read_agent_state_snapshot,
+    write_agent_state_snapshot,
+)
 from yoke.agent.persistence.models import AgentStateSnapshot
 from yoke.agent.skills.models import SkillSpec
-from yoke.agent.state import AgentState
-from yoke.agent.state import capture_agent_state
-from yoke.agent.state import hydrate_agent_state
+from yoke.agent.state import (
+    AgentState,
+    ConversationSource,
+    capture_agent_state,
+    hydrate_agent_state,
+)
+
+if TYPE_CHECKING:
+    from yoke.agent.loop.agent import RuntimeAgent
 
 
 def save_agent_state(
-    agent: object,
+    agent: ConversationSource,
     path: str | os.PathLike[str],
     *,
-    metadata: dict[str, Any] | None = None,
+    metadata: Mapping[str, object] | None = None,
     atomic: bool = True,
 ) -> Path:
-    """Capture and save portable state from an agent-like object."""
+    """Capture and save portable state from an agent."""
     return write_agent_state_snapshot(
         path,
         capture_agent_state(agent),
@@ -50,13 +59,13 @@ def load_agent_state_snapshot(
 
 
 def restore_agent_state(
-    agent: object,
+    agent: RuntimeAgent,
     path: str | os.PathLike[str],
     *,
     strict: bool = True,
     available_skills: list[SkillSpec] | None = None,
 ) -> AgentState:
-    """Load portable state from a snapshot and hydrate an agent-like object."""
+    """Load portable state from a snapshot and hydrate a runtime agent."""
     state = load_agent_state(path, strict=strict)
     hydrate_agent_state(
         agent,

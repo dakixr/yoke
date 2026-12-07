@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
-import sqlite3
 import logging
+import sqlite3
 import time
 from dataclasses import dataclass
 
-from yoke.storage.blob_codec import collect_blobs, decode_blob, prepare_blob
+from yoke.storage.blob_codec import (
+    EncodedBlob,
+    collect_blobs,
+    decode_blob,
+    prepare_blob,
+)
 from yoke.storage.database import Database
 from yoke.storage.entry_transform import (
     CompactionDeferred,
@@ -78,8 +83,12 @@ class CompactionResult:
 
     def add(self, other: CompactionResult) -> None:
         """Accumulate a completed batch."""
-        for name in self.__dataclass_fields__:
-            setattr(self, name, getattr(self, name) + getattr(other, name))
+        self.processed += other.processed
+        self.entries_rewritten += other.entries_rewritten
+        self.images_externalized += other.images_externalized
+        self.images_reencoded += other.images_reencoded
+        self.failures_inline += other.failures_inline
+        self.metadata_rewritten += other.metadata_rewritten
 
 
 def compact_batch(
@@ -114,7 +123,7 @@ def compact_batch(
             # Budget exhaustion is not corruption. Explicit compaction has no
             # idle deadline and can finish entries too large for maintenance.
             return result
-        except Exception:  # noqa: BLE001 - poison blobs must never be retried
+        except Exception:  # noqa: BLE001 - a failed blob stays inline
             LOGGER.debug(
                 "Leaving failed compaction blob %s inline", old_sha, exc_info=True
             )
@@ -144,44 +153,11 @@ def compact_batch(
                     result.processed += 1
                     result.failures_inline += 1
                     continue
-                owners = connection.execute(
-                    "SELECT session_id, count(*) FROM entries WHERE message_sha256 = ? GROUP BY session_id",
-                    (old_sha,),
-                ).fetchall()
-                metadata_owners = connection.execute(
-                    "SELECT DISTINCT session_id FROM entries WHERE metadata_sha256 = ?",
-                    (old_sha,),
-                ).fetchall()
-                new_sha = prepared.insert(connection, replace_inline=True)
-                connection.execute(
-                    "UPDATE entries SET message_sha256 = ? WHERE message_sha256 = ?",
-                    (new_sha, old_sha),
-                )
-                connection.execute(
-                    "UPDATE entries SET metadata_sha256 = ? WHERE metadata_sha256 = ?",
-                    (new_sha, old_sha),
-                )
-                affected = {
-                    owner: count * (len(prepared.raw) - original_size)
-                    for owner, count in owners
-                }
-                affected.update(
-                    {owner: affected.get(owner, 0) for (owner,) in metadata_owners}
-                )
-                for owner, delta in affected.items():
-                    connection.execute(
-                        "UPDATE sessions SET message_bytes = message_bytes + ?, rev = rev + 1, rewrite_rev = rev + 1 WHERE id = ?",
-                        (delta, owner),
-                    )
-                    connection.execute(
-                        "UPDATE entries SET rev = (SELECT rev FROM sessions WHERE id = ?) WHERE session_id = ? AND (message_sha256 = ? OR metadata_sha256 = ?)",
-                        (owner, owner, new_sha, new_sha),
-                    )
-                connection.execute(
-                    "INSERT OR IGNORE INTO blob_compaction VALUES (?)", (new_sha,)
+                new_sha, rewritten = _replace_blob(
+                    connection, old_sha, prepared, original_size
                 )
                 result.processed += 1
-                result.entries_rewritten += sum(count for _, count in owners)
+                result.entries_rewritten += rewritten
                 externalized = (
                     len(prepared.refs)
                     if connection.execute(
@@ -217,6 +193,51 @@ def compact_batch(
             database, limit - result.processed, nonblocking
         )
     return result
+
+
+def _replace_blob(
+    connection: sqlite3.Connection,
+    old_sha: str,
+    prepared: EncodedBlob,
+    original_size: int,
+) -> tuple[str, int]:
+    """Point every entry at the compacted blob; return its hash and entry count.
+
+    Owning sessions get their byte counters and revisions bumped in the same
+    transaction so caches observe the rewrite.
+    """
+    owners = connection.execute(
+        "SELECT session_id, count(*) FROM entries WHERE message_sha256 = ? GROUP BY session_id",
+        (old_sha,),
+    ).fetchall()
+    metadata_owners = connection.execute(
+        "SELECT DISTINCT session_id FROM entries WHERE metadata_sha256 = ?",
+        (old_sha,),
+    ).fetchall()
+    new_sha = prepared.insert(connection, replace_inline=True)
+    connection.execute(
+        "UPDATE entries SET message_sha256 = ? WHERE message_sha256 = ?",
+        (new_sha, old_sha),
+    )
+    connection.execute(
+        "UPDATE entries SET metadata_sha256 = ? WHERE metadata_sha256 = ?",
+        (new_sha, old_sha),
+    )
+    affected = {
+        owner: count * (len(prepared.raw) - original_size) for owner, count in owners
+    }
+    affected.update({owner: affected.get(owner, 0) for (owner,) in metadata_owners})
+    for owner, delta in affected.items():
+        connection.execute(
+            "UPDATE sessions SET message_bytes = message_bytes + ?, rev = rev + 1, rewrite_rev = rev + 1 WHERE id = ?",
+            (delta, owner),
+        )
+        connection.execute(
+            "UPDATE entries SET rev = (SELECT rev FROM sessions WHERE id = ?) WHERE session_id = ? AND (message_sha256 = ? OR metadata_sha256 = ?)",
+            (owner, owner, new_sha, new_sha),
+        )
+    connection.execute("INSERT OR IGNORE INTO blob_compaction VALUES (?)", (new_sha,))
+    return new_sha, sum(count for _, count in owners)
 
 
 def _convert_metadata(database: Database, limit: int, nonblocking: bool) -> int:

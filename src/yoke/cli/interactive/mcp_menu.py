@@ -1,11 +1,8 @@
 """Interactive slash-command menu for MCP servers and tools."""
 
-# ruff: noqa: E501
-
 from __future__ import annotations
 
 from pathlib import Path
-from typing import cast
 
 from yoke.cli.backend.daemon import DaemonSessionBackend
 from yoke.cli.interactive.mcp_menu_helpers import (
@@ -26,6 +23,7 @@ from yoke.cli.interactive.mcp_menu_render import (
     _tool_columns,
 )
 from yoke.cli.render.base import Console
+from yoke.cli.runtime.selector.format import SelectorTableColumns
 from yoke.cli.runtime.selector.ui import (
     select_list_item_interactive,
     select_table_item_interactive,
@@ -105,16 +103,20 @@ def _select_mcp_server(
     *,
     root: Path,
 ) -> McpServerConfig | None:
+    def render_row(
+        server: McpServerConfig,
+        _index: int,
+        _selected: bool,
+        columns: SelectorTableColumns,
+    ) -> str:
+        return _render_server_row(server, root=root, columns=columns)
+
     return select_table_item_interactive(
         servers,
         title="MCP servers:",
         subtitle="Select a server to toggle or inspect its tools.",
         columns=_server_columns(servers),
-        render_row=lambda server, _index, _selected, columns: _render_server_row(
-            cast(McpServerConfig, server),
-            root=root,
-            columns=columns,
-        ),
+        render_row=render_row,
         footer="Use Up/Down or j/k, Enter for actions, q to close.",
     )
 

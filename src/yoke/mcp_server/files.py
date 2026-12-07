@@ -5,9 +5,9 @@ from __future__ import annotations
 import base64
 from io import BytesIO
 from pathlib import Path
+from typing import override
 
-from PIL import Image
-from PIL import UnidentifiedImageError
+from PIL import Image, UnidentifiedImageError
 from pydantic import Field
 
 from yoke.agent.tools.base import WorkspaceTool
@@ -109,6 +109,7 @@ class MCPViewImageTool(WorkspaceTool):
         ),
     )
 
+    @override
     def execute(self) -> dict[str, object]:
         """Return validated image data for the MCP adapter's native encoder."""
         try:

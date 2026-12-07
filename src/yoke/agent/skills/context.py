@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 from yoke.agent.context.helpers import append_conversation_entry
-from yoke.agent.models import AgentContext
-from yoke.agent.models import ConversationEntry
-from yoke.agent.models import Message
+from yoke.agent.models import AgentContext, ConversationEntry, Message
 from yoke.agent.prompting import render_active_skill_message
 from yoke.agent.skills.models import ActiveSkill
 

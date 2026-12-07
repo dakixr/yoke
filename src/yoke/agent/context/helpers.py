@@ -11,6 +11,8 @@ from yoke.agent.conversation import (
 )
 from yoke.agent.interruptions import (
     INTERRUPTED_TURN_NOTICE as INTERRUPTED_TURN_NOTICE,
+)
+from yoke.agent.interruptions import (
     is_interruption_notice,
 )
 from yoke.agent.models import (
@@ -109,11 +111,11 @@ def update_message_projection(
 
 def _runtime_message(entry: ConversationEntry) -> Message:
     """Return one runtime message with non-persisted projection provenance."""
-    assert entry.message is not None  # noqa: S101
+    assert entry.message is not None
     message = entry.message.model_copy(deep=True)
     if entry.kind == "tool_result":
         projection = entry.metadata.get("provider_result_projection")
-        message._provider_result_projection = (
+        message.set_provider_result_projection(
             projection if isinstance(projection, str) and projection else None
         )
     return message
@@ -209,9 +211,12 @@ def strip_persisted_memory_messages(
     stripped: list[Message] = []
     for message in messages:
         plain_text = message.plain_text_content
-        if message.role in {"system", "user"} and plain_text:
-            if parse_memory_message(plain_text) is not None:
-                continue
+        if (
+            message.role in {"system", "user"}
+            and plain_text
+            and parse_memory_message(plain_text) is not None
+        ):
+            continue
         stripped.append(message.model_copy(deep=True))
     return stripped
 

@@ -1,13 +1,10 @@
 from __future__ import annotations
 
-# ruff: noqa: D100,D103,S101
-
 from pathlib import Path
 
+from tests.yoke.session_rows import stored_entry_bytes, stored_session_bytes
 from yoke.agent.models import Message
 from yoke.session import SessionStore
-
-from tests.yoke.session_rows import stored_entry_bytes, stored_session_bytes
 
 
 def test_noop_save_round_trip_leaves_stored_entries_untouched(tmp_path: Path) -> None:

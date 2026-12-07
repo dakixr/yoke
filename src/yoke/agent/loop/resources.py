@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from weakref import WeakSet
 
 from yoke.agent.tools import LocalTool
+from yoke.agent.tools.base import Closeable
 
 
 class ToolResources:
@@ -21,9 +22,13 @@ class ToolResources:
     lock = threading.RLock()
 
     def __init__(self) -> None:
-        self._leases: dict[int, tuple[object, int]] = {}
+        self._leases: dict[int, tuple[Closeable, int]] = {}
         with self.lock:
             self._owners.add(self)
+
+    def holds(self, resource_id: int) -> bool:
+        """Return whether this runtime still leases the resource with this id."""
+        return resource_id in self._leases
 
     def acquire(self, tools: Iterable[LocalTool]) -> None:
         """Acquire one lease for each distinct tool-owned resource."""
@@ -39,7 +44,7 @@ class ToolResources:
     def release(self, tools: Iterable[LocalTool]) -> None:
         """Release leases, closing every final resource outside the lease lock."""
         resources = _tool_resources(tools)
-        ready_to_close: list[object] = []
+        ready_to_close: list[Closeable] = []
         with self.lock:
             for resource in resources:
                 resource_id = id(resource)
@@ -50,24 +55,22 @@ class ToolResources:
                     self._leases[resource_id] = (current[0], current[1] - 1)
                     continue
                 del self._leases[resource_id]
-                if not any(resource_id in owner._leases for owner in self._owners):
+                if not any(owner.holds(resource_id) for owner in self._owners):
                     ready_to_close.append(current[0])
 
         first_error: BaseException | None = None
         for resource in ready_to_close:
-            close = getattr(resource, "close", None)
-            if callable(close):
-                try:
-                    close()
-                except BaseException as exc:
-                    if first_error is None:
-                        first_error = exc
+            try:
+                resource.close()
+            except BaseException as exc:  # noqa: BLE001 - close every resource, then re-raise the first failure
+                if first_error is None:
+                    first_error = exc
         if first_error is not None:
             raise first_error
 
 
-def _tool_resources(tools: Iterable[LocalTool]) -> list[object]:
-    resources: list[object] = []
+def _tool_resources(tools: Iterable[LocalTool]) -> list[Closeable]:
+    resources: list[Closeable] = []
     seen: set[int] = set()
     for tool in tools:
         for resource in tool.owned_resources():

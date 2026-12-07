@@ -13,8 +13,8 @@ from typing import cast
 from pydantic_core import from_json
 
 from yoke.agent.models import ConversationEntry
-from yoke.session.repository.models import SessionRecord
 from yoke.session.origins import infer_origin
+from yoke.session.repository.models import SessionRecord
 
 SESSION_JSONL_HEADER_TYPE = "yoke_session"
 SESSION_JSONL_HEADER_VERSION = 2

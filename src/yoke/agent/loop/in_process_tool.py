@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import queue
 import threading
 import time
@@ -102,10 +103,8 @@ class InProcessToolInvocation:
                     self._arguments,
                     cancel_requested=self._cancel_event.is_set,
                 )
-            try:
+            with contextlib.suppress(queue.Full):
                 self._result_queue.put_nowait(result)
-            except queue.Full:
-                pass
         finally:
             release_tool_binding(self._run_binding)
             self._workers.finished(threading.current_thread())
@@ -132,7 +131,8 @@ def execute_in_process_tool(
             # Latch cancellation for the worker. The caller's callback may be
             # transient, while the invocation must remain cancelled forever.
             invocation.cancel()
-            if getattr(tools.get(name), "preserve_cancelled_result", False):
+            tool = tools.get(name)
+            if tool is not None and tool.preserve_cancelled_result:
                 # Process cancellation can leave running work or already-sent
                 # input. Preserve the worker's handle, cursor, and delivery state.
                 deadline = time.monotonic() + IN_PROCESS_TOOL_SHUTDOWN_SECONDS
@@ -246,8 +246,3 @@ def shutdown_in_process_tools(
 ) -> None:
     """Cancel workers owned by the runtime or standalone tool collection."""
     workers_for_tools(tools).shutdown(timeout_seconds=timeout_seconds)
-
-
-def wait_for_in_process_tools(tools: dict[str, LocalTool]) -> None:
-    """Wait for the collection's detached workers before retiring its resources."""
-    workers_for_tools(tools).wait()

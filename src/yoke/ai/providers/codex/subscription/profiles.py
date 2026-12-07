@@ -6,13 +6,11 @@ import contextlib
 import json
 import os
 import time
-from collections.abc import Callable
-from collections.abc import Iterator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
-
+from yoke._json import is_json_dict
 from yoke.ai.providers.base import (
     ProviderError,
 )
@@ -24,7 +22,10 @@ from .oauth import (
     login_openai_codex,
     refresh_openai_codex_token,
 )
+from .tokens import CodexAuthFile, CodexSelection, CodexTokens
 from .tokens import jwt_exp_millis as _jwt_exp_millis
+from .tokens import parse_codex_auth_file as _parse_codex_auth_file
+from .tokens import parse_codex_selection as _parse_codex_selection
 from .tokens import required_str as _required_str
 from .tokens import utc_now_iso as _utc_now_iso
 
@@ -32,12 +33,12 @@ from .tokens import utc_now_iso as _utc_now_iso
 @dataclass(slots=True)
 class CodexProfile:
     name: str
-    payload: dict[str, Any]
+    payload: CodexAuthFile
 
     def credentials(self) -> OAuthCredentials:
         tokens = self._tokens()
-        access = _required_str(tokens, "access_token", self.name)
-        refresh = _required_str(tokens, "refresh_token", self.name)
+        access = _required_str(tokens.get("access_token"), "access_token", self.name)
+        refresh = _required_str(tokens.get("refresh_token"), "refresh_token", self.name)
         account_id = tokens.get("account_id")
         if not isinstance(account_id, str) or not account_id:
             account_id = account_id_from_access_token(access)
@@ -49,9 +50,9 @@ class CodexProfile:
             account_id=account_id,
         )
 
-    def with_credentials(self, credentials: OAuthCredentials) -> dict[str, Any]:
-        updated = dict(self.payload)
-        tokens = dict(self._tokens())
+    def with_credentials(self, credentials: OAuthCredentials) -> CodexAuthFile:
+        updated = self.payload.copy()
+        tokens = self._tokens().copy()
         tokens["access_token"] = credentials.access
         tokens["refresh_token"] = credentials.refresh
         tokens["account_id"] = credentials.account_id
@@ -59,9 +60,9 @@ class CodexProfile:
         updated["last_refresh"] = _utc_now_iso()
         return updated
 
-    def _tokens(self) -> dict[str, Any]:
+    def _tokens(self) -> CodexTokens:
         tokens = self.payload.get("tokens")
-        if not isinstance(tokens, dict):
+        if tokens is None:
             raise ProviderError(f"Codex profile {self.name!r} is missing tokens.")
         return tokens
 
@@ -82,7 +83,7 @@ class QuotaLimit:
 @dataclass(slots=True)
 class QuotaSnapshot:
     default_limit: QuotaLimit | None
-    updated_auth: dict[str, Any]
+    updated_auth: CodexAuthFile
 
 
 @dataclass(slots=True)
@@ -135,9 +136,9 @@ class CodexProfileStore:
         selection = self._read_selection()
         name = selection.get("selected_profile")
         selected_at = selection.get("selected_at")
-        if not isinstance(name, str) or not isinstance(selected_at, int | float):
+        if name is None or selected_at is None:
             return None
-        if time.time() - float(selected_at) > self.ttl_seconds:
+        if time.time() - selected_at > self.ttl_seconds:
             return None
         return profiles.get(name)
 
@@ -152,7 +153,7 @@ class CodexProfileStore:
                 snapshot = query_codex_quota(profile.payload)
                 self._write_profile(profile.name, snapshot.updated_auth)
                 account_score = score_quota_snapshot(snapshot)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - one profile's quota failure is collected while other profiles are tried
                 failures.append(f"{profile.name}: {exc}")
                 continue
             if account_score.rejected:
@@ -163,7 +164,7 @@ class CodexProfileStore:
         if best_profile is not None:
             return best_profile
         cached_name = self._read_selection().get("selected_profile")
-        if isinstance(cached_name, str) and cached_name in profiles:
+        if cached_name is not None and cached_name in profiles:
             return profiles[cached_name]
         fallback_profile = self._first_locally_usable_profile(profiles)
         if fallback_profile is not None:
@@ -177,7 +178,7 @@ class CodexProfileStore:
         for profile in profiles.values():
             try:
                 credentials = profile.credentials()
-            except Exception:
+            except Exception:  # noqa: BLE001 - an unreadable profile is skipped while searching for a fallback
                 continue
             if credentials.expires - int(time.time() * 1000) > 60_000:
                 return profile
@@ -189,37 +190,35 @@ class CodexProfileStore:
             return profiles
         for path in sorted(self.accounts_dir.glob("*/auth.json")):
             try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
-            except json.JSONDecodeError as exc:
-                raise ProviderError(
-                    f"Unable to parse Codex auth profile {path}."
-                ) from exc
-            if not isinstance(payload, dict):
-                raise ProviderError(f"Codex auth profile {path} is invalid.")
-            profiles[path.parent.name] = CodexProfile(path.parent.name, payload)
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                payload = _parse_codex_auth_file(raw, source=str(path))
+            except (OSError, ValueError, ProviderError):
+                continue
+            if payload.get("tokens") is not None:
+                profiles[path.parent.name] = CodexProfile(path.parent.name, payload)
         return profiles
 
-    def _write_profile(self, name: str, payload: dict[str, Any]) -> None:
+    def _write_profile(self, name: str, payload: CodexAuthFile) -> None:
         account_path = self.accounts_dir / name / "auth.json"
         if account_path.exists() or self.accounts_dir.exists():
             write_private_json(account_path, payload)
             return
         profiles = json.loads(self.auths_path.read_text(encoding="utf-8"))
-        if not isinstance(profiles, dict):
+        if not is_json_dict(profiles):
             raise ProviderError(
                 f"Codex auth profiles file {self.auths_path} is invalid."
             )
         profiles[name] = payload
         write_private_json(self.auths_path, profiles)
 
-    def _read_selection(self) -> dict[str, Any]:
+    def _read_selection(self) -> CodexSelection:
         if not self.selection_path.exists():
             return {}
         try:
             payload = json.loads(self.selection_path.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             return {}
-        return payload if isinstance(payload, dict) else {}
+        return _parse_codex_selection(payload)
 
     def _write_selection(self, profile_name: str) -> None:
         write_private_json(
@@ -236,11 +235,11 @@ class AuthStorage:
     def get_oauth(self, provider_id: str) -> OAuthCredentials | None:
         payload = self._read()
         raw = payload.get(provider_id)
-        if not isinstance(raw, dict):
+        if not is_json_dict(raw):
             return None
         if raw.get("type") != "oauth":
             return None
-        return OAuthCredentials.from_json(raw)  # ty:ignore[invalid-argument-type]
+        return OAuthCredentials.from_json(raw)
 
     def set_oauth(self, provider_id: str, credentials: OAuthCredentials) -> None:
         with _credential_lock(self.lock_path, label="auth"):
@@ -277,13 +276,13 @@ class AuthStorage:
             raise ProviderError(
                 f"Unable to parse Codex auth file {self.path}."
             ) from exc
-        if not isinstance(payload, dict):
+        if not is_json_dict(payload):
             raise ProviderError(f"Codex auth file {self.path} is invalid.")
         return payload
 
 
 @contextlib.contextmanager
-def _credential_lock(path: Path, *, label: str) -> Iterator[None]:
+def _credential_lock(path: Path, *, label: str) -> Generator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + 30
     handle: int | None = None

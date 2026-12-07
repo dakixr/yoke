@@ -4,13 +4,14 @@ import io
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
+from tests.yoke.session_support import StoredSession
 from yoke.agent.context import ContextManager
 from yoke.agent.loop import AgentResult
 from yoke.agent.models import Message, ToolCall, ToolFunction
+from yoke.ai.providers.base import ProviderDefaults
 from yoke.cli.bootstrap.types import ToolLoadReport
-from tests.yoke.session_support import StoredSession
 from yoke.session import SessionStore
 from yoke.session.repository import new_session_id
 
@@ -85,6 +86,7 @@ class FakeProvider:
 
 
 class CaptureStream(io.StringIO):
+    @override
     def isatty(self) -> bool:
         return False
 
@@ -96,7 +98,7 @@ def active_session_for(root: Path):
 
 
 @dataclass
-class RecordingProvider:
+class RecordingProvider(ProviderDefaults):
     supports_image_inputs = True
     max_images_per_message = None
     requests: list[tuple[list[str], list[dict[str, object]]]] = field(
@@ -105,6 +107,7 @@ class RecordingProvider:
     use_tool: bool = False
     step: int = 0
 
+    @override
     def fork_for_turn(self):
         return RecordingProvider(requests=self.requests, use_tool=self.use_tool)
 

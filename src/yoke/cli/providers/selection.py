@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from yoke.ai.providers.base import ProviderModelInfo
 from yoke.ai.providers.model_selection import default_reasoning_effort_for_model
-from yoke.ai.providers.resolution import parse_provider_ref
-from yoke.ai.providers.resolution import ProviderRef
+from yoke.ai.providers.resolution import ProviderRef, parse_provider_ref
 
 
 def parse_cli_model_ref(value: str) -> ProviderRef:

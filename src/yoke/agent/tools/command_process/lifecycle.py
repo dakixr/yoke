@@ -49,7 +49,7 @@ def _terminate_posix_process_group(
 def _terminate_windows_process_tree(process: subprocess.Popen[bytes]) -> None:
     taskkill = shutil.which("taskkill.exe") or shutil.which("taskkill")
     try:
-        result = subprocess.run(  # noqa: S603
+        result = subprocess.run(
             [
                 taskkill or "taskkill.exe",
                 "/PID",

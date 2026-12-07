@@ -25,7 +25,7 @@ def transcript(connection: SessionConnection) -> list[Message]:
             connection.session_request("GET", "/message", params=params)
         )
         for item in page.data:
-            message = projected_message(item.model_dump(by_alias=True))
+            message = projected_message(item)
             if message is not None:
                 values.append(message)
         cursor = page.cursor.next

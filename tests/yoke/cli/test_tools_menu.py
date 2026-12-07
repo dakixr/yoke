@@ -2,26 +2,26 @@
 
 from __future__ import annotations
 
-
 import io
 import json
-from typing import ClassVar
-
+from typing import override
 
 from yoke.agent.loop.agent import RuntimeAgent
 from yoke.agent.models import Message
 from yoke.agent.tools import LocalTool
-from yoke.cli.bootstrap.types import LoadedTool, ToolLoadReport, ResolvedAgentConfig
 from yoke.agent.tools.context import ToolRegistrationResult
-from .terminal_daemon_support import terminal as terminal
+from yoke.ai.providers.base import ProviderDefaults
+from yoke.cli.bootstrap.types import LoadedTool, ResolvedAgentConfig, ToolLoadReport
 from yoke.cli.interactive import tools_menu
 from yoke.cli.interactive.tools_menu import ToolChangeScope
 from yoke.cli.render import build_console
 
+from .terminal_daemon_support import terminal as terminal
 
-class ProviderStub:
-    supports_image_inputs: ClassVar[bool] = False
-    max_images_per_message: ClassVar[int | None] = None
+
+class ProviderStub(ProviderDefaults):
+    supports_image_inputs = False
+    max_images_per_message = None
 
     def complete(
         self,
@@ -36,6 +36,7 @@ class VisibleTool(LocalTool):
     name = "command_exec"
     description = "Visible menu tool."
 
+    @override
     def execute(self) -> dict[str, object]:
         return {"ok": True}
 
@@ -44,6 +45,7 @@ class HiddenSkillTool(LocalTool):
     name = "skill"
     description = "Runtime-injected skill tool."
 
+    @override
     def execute(self) -> dict[str, object]:
         return {"ok": True}
 
@@ -193,7 +195,7 @@ def test_home_root_does_not_duplicate_global_scope(monkeypatch) -> None:
 
     def capture_scopes(scopes, **_kwargs):
         captured_scopes.append(scopes)
-        return None
+        return
 
     monkeypatch.setattr(tools_menu, "select_list_item_interactive", capture_scopes)
 

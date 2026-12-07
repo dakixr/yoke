@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-
 import pytest
 
 from yoke.cli.backend.daemon.presentation import DaemonActiveSession
@@ -13,7 +12,8 @@ from yoke.cli.backend.values import (
 from yoke.cli.image_input import ImageAttachment
 from yoke.session import SessionStore
 
-from .terminal_daemon_support import TerminalDaemon, session_for, terminal as terminal
+from .terminal_daemon_support import TerminalDaemon, session_for
+from .terminal_daemon_support import terminal as terminal
 
 
 @pytest.fixture

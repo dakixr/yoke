@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
-from fastapi import Depends
-from fastapi import Request
+from fastapi import APIRouter, Depends, Request
 
 from yoke.http.auth import require_auth
-from yoke.http.models.human_input import PermissionListResponse
-from yoke.http.models.human_input import PermissionReplyRequest
-from yoke.http.models.human_input import PermissionReplyResponse
+from yoke.http.models.human_input import (
+    PermissionListResponse,
+    PermissionReplyRequest,
+    PermissionReplyResponse,
+)
 from yoke.http.services.human_input_service import HumanInputService
-
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from typing import ClassVar, Literal, Protocol, cast
+from typing import ClassVar, Literal, override
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from yoke.agent.tools.base import LocalTool
+from yoke.agent.tools.command_process import CommandProcessManager
 from yoke.http.models.agent_run import AgentRunSnapshot
 
 
@@ -22,10 +23,6 @@ class AgentRunsOutput(BaseModel):
     limit: int
     session_id: int | None
     active_only: bool
-
-
-class _Registry(Protocol):
-    def snapshots(self) -> list[dict[str, object]]: ...
 
 
 class MCPAgentRunsTool(LocalTool):
@@ -52,15 +49,15 @@ class MCPAgentRunsTool(LocalTool):
     )
     limit: int = Field(default=50, ge=1, le=200)
 
+    @override
     def execute(self) -> dict[str, object]:
         """Read once, filter, and project only the public snapshot fields."""
-        manager = self._context.get("command_process_manager")
-        registry = getattr(manager, "agent_runs", None)
-        if registry is None:
+        manager = self.binding_value("command_process_manager")
+        if not isinstance(manager, CommandProcessManager):
             raise RuntimeError("Agent run tracking is unavailable.")
         runs = [
             run
-            for run in cast(_Registry, registry).snapshots()
+            for run in manager.agent_runs.snapshots()
             if (
                 self.session_id is None
                 or run.get("runtimeSessionID") == self.session_id

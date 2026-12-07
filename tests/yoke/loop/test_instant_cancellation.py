@@ -1,18 +1,18 @@
 from __future__ import annotations
 
-# ruff: noqa: ANN401, D100, D101, D102, D103, S101
 import io
 import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, cast, override
 
 import httpx
 import pytest
 
 import yoke.agent.loop.in_process_tool as in_process_tool_module
 import yoke.agent.loop.tool_process as tool_process_module
+from tests.yoke.daemon.support import eventually
 from yoke.agent.loop import RuntimeAgent
 from yoke.agent.loop.in_process_tool import (
     InProcessToolShutdownError,
@@ -22,6 +22,9 @@ from yoke.agent.loop.tool_process import ToolProcessInvocation
 from yoke.agent.models import Message, ToolCall, ToolFunction
 from yoke.agent.state import conversation_entries_from_messages
 from yoke.agent.tools import LocalTool, ToolRuntimeContext
+from yoke.agent.tools.base import Closeable
+from yoke.ai.providers.base import ProviderDefaults
+from yoke.cli.backend.values import ActiveSessionRef
 from yoke.cli.interactive.common import (
     PendingPrompt,
     PromptCliState,
@@ -37,14 +40,13 @@ from yoke.cli.interactive.prompt.scrollback import ScrollbackKind
 from yoke.cli.interactive.renderer import PromptToolkitLiveRenderer
 from yoke.cli.interactive.tool_inspector import ToolTraceStore
 from yoke.cli.render import build_console
-from yoke.cli.backend.values import ActiveSessionRef
 from yoke.mcp.client import McpClientError, StdioMcpClient
 from yoke.mcp.config import McpServerConfig
 from yoke.mcp.http_client import StreamableHttpClient
 from yoke.session.interrupt import interrupted_turn_snapshot
 
-from ..cli.terminal_daemon_support import terminal as terminal, session_for
-from tests.yoke.daemon.support import eventually
+from ..cli.terminal_daemon_support import session_for
+from ..cli.terminal_daemon_support import terminal as terminal
 
 
 class _DiscardScrollback:
@@ -62,6 +64,7 @@ class SlowProcessTool(LocalTool):
     name = "slow_process"
     description = "Block without cooperative cancellation."
 
+    @override
     def execute(self) -> dict[str, object]:
         time.sleep(30)
         return {"ok": True}
@@ -71,6 +74,7 @@ class ProviderContextTool(LocalTool):
     name = "provider_context"
     description = "Expose the provider bound to this turn."
 
+    @override
     def execute(self) -> dict[str, object]:
         return {"provider": self._context["provider"]}
 
@@ -181,7 +185,7 @@ def test_queued_skill_waits_for_its_fifo_position(tmp_path, monkeypatch, termina
         release.set()
 
 
-class ScriptProvider:
+class ScriptProvider(ProviderDefaults):
     supports_image_inputs = False
     max_images_per_message = None
 
@@ -190,6 +194,7 @@ class ScriptProvider:
         self.calls = []
         self.lock = threading.Lock()
 
+    @override
     def fork_for_turn(self):
         return self
 
@@ -206,6 +211,7 @@ class ProbeTool(LocalTool):
     description = "Return checkpoint work."
     execute_in_process = True
 
+    @override
     def execute(self) -> dict[str, object]:
         result = self._context["result"]
         assert isinstance(result, dict)
@@ -440,6 +446,7 @@ def test_turn_cancellation_retires_live_tool_traces(tmp_path, terminal):
 
         question: str
 
+        @override
         def execute(self) -> dict[str, object]:
             assert self.question == "Spain"
             started.set()
@@ -520,6 +527,7 @@ def test_non_cooperative_in_process_tool_detaches_during_cancellation() -> None:
         description = "Block without cooperative cancellation."
         execute_in_process = True
 
+        @override
         def execute(self) -> dict[str, object]:
             release.wait(timeout=5)
             return {"ok": True}
@@ -553,6 +561,7 @@ def test_runtime_close_waits_for_cancelled_in_process_tool_before_resources_clos
         description = "Wait for cancellation before finishing."
         execute_in_process = True
 
+        @override
         def execute(self) -> dict[str, object]:
             started.set()
             while not self._is_cancel_requested():
@@ -562,10 +571,11 @@ def test_runtime_close_waits_for_cancelled_in_process_tool_before_resources_clos
             lifecycle.append("tool-finished")
             return {"ok": True}
 
-        def owned_resources(self) -> tuple[object, ...]:
-            return (self._context["resource"],)
+        @override
+        def owned_resources(self) -> tuple[Closeable, ...]:
+            return (cast(Closeable, self._context["resource"]),)
 
-    class Provider:
+    class Provider(ProviderDefaults):
         supports_image_inputs = False
         max_images_per_message = None
 
@@ -621,15 +631,17 @@ def test_runtime_close_times_out_without_releasing_live_tool_resources(
         description = "Ignore cancellation until explicitly released."
         execute_in_process = True
 
+        @override
         def execute(self) -> dict[str, object]:
             started.set()
             release.wait(timeout=5)
             return {"ok": True}
 
-        def owned_resources(self) -> tuple[object, ...]:
-            return (self._context["resource"],)
+        @override
+        def owned_resources(self) -> tuple[Closeable, ...]:
+            return (cast(Closeable, self._context["resource"]),)
 
-    class Provider:
+    class Provider(ProviderDefaults):
         supports_image_inputs = False
         max_images_per_message = None
 
@@ -674,7 +686,7 @@ def test_runtime_close_times_out_without_releasing_live_tool_resources(
 
 
 def test_runtime_fork_rebinds_tool_provider_to_isolated_provider() -> None:
-    class Provider:
+    class Provider(ProviderDefaults):
         supports_image_inputs = False
         max_images_per_message = None
 
@@ -682,6 +694,7 @@ def test_runtime_fork_rebinds_tool_provider_to_isolated_provider() -> None:
             del messages, tools
             return Message.assistant("done")
 
+        @override
         def fork_for_turn(self) -> Provider:
             return Provider()
 
@@ -795,11 +808,13 @@ def test_streamable_http_mcp_closes_blocked_sse_on_cancellation(
             self.closed = threading.Event()
             self.reading = threading.Event()
 
+        @override
         def __iter__(self) -> Iterator[bytes]:
             self.reading.set()
             self.closed.wait(timeout=5)
             yield b""
 
+        @override
         def close(self) -> None:
             self.closed.set()
 

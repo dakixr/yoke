@@ -9,16 +9,16 @@ from fastapi import APIRouter, Depends, Query, Request
 from yoke.http.auth import require_auth
 from yoke.http.models.drain import DrainData, DrainResponse
 from yoke.http.models.prompt import (
+    InputResponse,
     PromptAdmissionRequest,
     PromptAdmissionResponse,
     QueuePatchRequest,
     QueueResponse,
     SessionInputsResponse,
-    InputResponse,
 )
 from yoke.http.models.session import InterruptData, InterruptResponse, WaitResponse
-from yoke.http.services.pending_input_service import PendingInputService
 from yoke.http.runtime.registry import SessionRuntimeRegistry
+from yoke.http.services.pending_input_service import PendingInputService
 from yoke.http.services.session_service import SessionService
 
 router = APIRouter(dependencies=[Depends(require_auth)])

@@ -1,14 +1,13 @@
 """Contract coverage for shared provider retry, reduction and identity seams."""
 
-# ruff: noqa: S101
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 
 import httpx
 import pytest
 
+from tests.yoke.ai.providers.transport_support import HTTP_KINDS, _provider
 from yoke.agent.budget import resolve_provider_compaction_budget
 from yoke.agent.models import Message
 from yoke.agent.provider_selection import capture_provider_session_state
@@ -28,8 +27,6 @@ from yoke.ai.providers.codex.events import (
 )
 from yoke.ai.providers.http_retry import RetryDecision, error_detail, run_with_retry
 
-from tests.yoke.ai.providers.transport_support import HTTP_KINDS, _provider
-
 
 @pytest.mark.parametrize("kind", (*HTTP_KINDS, "codex-ws"))
 def test_agent_identity_outputs_match_builtin_metadata(
@@ -47,7 +44,7 @@ def test_agent_identity_outputs_match_builtin_metadata(
             assert identity.model_id == provider.config.model.strip()
             assert identity.reasoning_effort == provider.config.reasoning_effort
             assert identity.supports_image_inputs == model.supports_image_inputs
-            session = capture_provider_session_state(SimpleNamespace(provider=provider))
+            session = capture_provider_session_state(provider)
             assert session.provider_name == identity.provider_name
             assert session.model_id == identity.model_id
             assert session.reasoning_effort == identity.reasoning_effort
@@ -77,7 +74,7 @@ def test_retry_driver_recovery_has_one_extra_resend_and_keeps_attempt_numbers() 
             error, 0.0, recover=True, before_retry=lambda: transitions.append(number)
         )
 
-    with pytest.raises(ProviderError, match="^failed$") as caught:
+    with pytest.raises(ProviderError, match=r"^failed$") as caught:
         run_with_retry(
             attempt,
             classify,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import override
 
 from yoke.daemon.uds import ignore_cancelled_socket_wakeups
 
@@ -18,6 +19,7 @@ def _run_with_handler(schedule) -> list[dict]:
 
         class RecordingLoop(asyncio.SelectorEventLoop):
             # The installed handler delegates through default_exception_handler.
+            @override
             def default_exception_handler(self, context: dict) -> None:
                 reported.append(context)
 

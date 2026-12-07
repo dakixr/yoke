@@ -6,10 +6,11 @@ import json
 from collections import deque
 from dataclasses import dataclass, field
 from threading import Event, Lock
-from typing import Any
+from typing import Any, override
 
 from yoke.agent.models import Message, TokenUsage, ToolCall, ToolFunction
 from yoke.ai.providers.base import (
+    ProviderDefaults,
     ProviderError,
     ProviderModelInfo,
 )
@@ -85,7 +86,7 @@ class Tape:
         self.steps.append(Step(kind, response or answer(), gate))
 
 
-class RecordingProvider:
+class RecordingProvider(ProviderDefaults):
     """Implement contextual calls, catalog metadata, and explicit turn isolation."""
 
     provider_name = "oracle"
@@ -98,20 +99,24 @@ class RecordingProvider:
         self.model_id = "oracle-model"
         self.session_id: str | None = None
 
+    @override
     def set_session_id(self, session_id: str) -> None:
         self.session_id = session_id
 
+    @override
     def fork_for_turn(self) -> RecordingProvider:
         fork = RecordingProvider(
-            self.tape, images=self.supports_image_inputs, budget=self.budget
+            self.tape, images=bool(self.supports_image_inputs), budget=self.budget
         )
         fork.session_id = self.session_id
         fork.model_id = self.model_id
         return fork
 
+    @override
     def current_model_id(self) -> str:
         return self.model_id
 
+    @override
     def current_model_info(self) -> ProviderModelInfo:
         return ProviderModelInfo(
             id=self.model_id,

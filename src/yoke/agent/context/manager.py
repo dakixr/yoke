@@ -228,24 +228,6 @@ class ContextManager:
         context: AgentContext,
     ) -> CompactionPreparation | None:
         """Prepare a compaction to run after tool results are appended."""
-        if not self.compaction_policy.enabled:
-            return None
-        rendered_messages = self.messages_for_provider(context)
-        estimate = self.estimate_tokens(rendered_messages)
-        accounting = effective_usage_accounting(
-            estimate,
-            latest_usage=latest_log_usage(context.conversation_log.entries),
-            provider_name=self.compactor.provider_name,
-            model_id=self.compactor.model,
-        )
-        if not self.compactor.should_compact(
-            TokenEstimate(
-                input_tokens=accounting.input_tokens,
-                total_with_reserve=accounting.total_with_reserve,
-            ),
-            policy=self.compaction_policy,
-        ):
-            return None
         return self.prepare_compaction(context, reason="threshold")
 
     def apply_compaction(

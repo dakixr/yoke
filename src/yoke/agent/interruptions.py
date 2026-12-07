@@ -17,10 +17,14 @@ def is_interruption_notice(message: Message | None) -> bool:
         message is not None
         and not message.tool_calls
         and (
-            message.role == "assistant"
-            and message.plain_text_content == INTERRUPTED_TURN_NOTICE
-            or message.role == "system"
-            and message.plain_text_content == INTERRUPTED_RESPONSE_NOTE
+            (
+                message.role == "assistant"
+                and message.plain_text_content == INTERRUPTED_TURN_NOTICE
+            )
+            or (
+                message.role == "system"
+                and message.plain_text_content == INTERRUPTED_RESPONSE_NOTE
+            )
         )
     )
 

@@ -3,19 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
-from datetime import UTC
-from datetime import datetime
 import secrets
+from contextlib import suppress
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from threading import Lock
 
 from yoke.http.models.common import LocationInfo
-from yoke.http.models.event import DurableEventInfo
-from yoke.http.models.event import PublicEvent
-from yoke.session.events import SessionEvent
-from yoke.session.events import SessionEventJournal
-from yoke.http.services.privacy import SessionPrivacy
+from yoke.http.models.event import DurableEventInfo, PublicEvent
 from yoke.http.services.durable_publication import DurablePublication
+from yoke.http.services.privacy import SessionPrivacy
+from yoke.session.events import SessionEvent, SessionEventJournal
 
 
 @dataclass(slots=True)
@@ -66,17 +64,18 @@ class GlobalEventBroker:
             for subscription in subscriptions:
                 subscription.closed = True
         for subscription in subscriptions:
-            try:
+            # The owning loop may already be gone during interpreter teardown.
+            with suppress(RuntimeError):
                 subscription.loop.call_soon_threadsafe(
                     self._close_queue,
                     subscription,
                 )
-            except RuntimeError:
-                # The owning loop may already be gone during interpreter teardown.
-                pass
 
     def publish(self, event: PublicEvent, *, ephemeral: bool = False) -> None:
         """Fan out one sanitized event without blocking the publishing thread."""
+        # State and ephemeral events share one overflow policy: a slow consumer
+        # gets a resync either way, so the flag does not change delivery.
+        del ephemeral
         with self._lock:
             subscriptions = list(self._subscriptions.values())
         for subscription in subscriptions:
@@ -90,14 +89,12 @@ class GlobalEventBroker:
                 self._offer,
                 subscription,
                 event,
-                ephemeral,
             )
 
     def _offer(
         self,
         subscription: EventSubscription,
         event: PublicEvent,
-        ephemeral: bool,
     ) -> None:
         if subscription.closed:
             return

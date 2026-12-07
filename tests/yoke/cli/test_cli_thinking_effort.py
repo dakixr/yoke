@@ -1,7 +1,5 @@
 """Thinking selections must survive CLI parsing and never silently change."""
 
-# ruff: noqa: D103, S101
-
 from pathlib import Path
 
 import pytest

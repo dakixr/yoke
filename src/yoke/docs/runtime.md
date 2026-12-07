@@ -28,7 +28,7 @@ daemon binds them with `yoke.environment.execution_environment()` while it
 builds providers and runs tools. Code that needs an environment variable for a
 session should call `environment_values()`, not read `os.environ`. A daemon
 spawned by a client starts with the short allowlist in
-`yoke/daemon/environment.py`.
+`spawn_environment()` (`yoke/daemon/client.py`).
 
 The route-level contract between terminal clients and the daemon is in
 [CLI session backend](cli-backend.md) and [Daemon client contract](daemon-client.md).
@@ -77,7 +77,8 @@ and response continuity survive.
 OpenCode Go sends one stable `x-opencode-session` value per Yoke session,
 including retries and resumes. Forks get a new value. OpenCode Go chat requests
 stream internally and return one complete response. A truncated stream fails
-without running partial tool calls.
+without running partial tool calls. The stream parser reads the primary choice
+and ignores non-object usage metadata.
 
 Image projection replaces images with text for models that do not accept them
 and keeps them for models that do. There is a per-message image guard and no
@@ -107,7 +108,8 @@ once after a successful reduction.
 
 A model switch to a smaller window may compact first. If the handoff fails or
 the smaller context still does not fit, the switch rolls back. A failed
-cross-provider switch closes the new provider and restores the previous one.
+cross-provider switch restores the previous provider and closes the new
+backend if it is distinct.
 
 Provider-reported token counts are used for budgeting only when their provider
 and model match the active model. When saved usage understates a rebuilt or
@@ -148,9 +150,11 @@ has its own worker owner. Runtime close cancels and joins that index's workers
 before releasing resources.
 
 Managed commands live in `agent/tools/command_process/`. Its public imports are
-`CommandProcessManager`, `CommandProcessResult`, `CommandProcessOutputPage`,
-`CommandProcessSnapshot` and `command_completion_event_id`. Child processes,
-admission, stdin, retained output and process-tree cleanup are internal.
+`CommandProcessManager`, `CommandProcessOutputPage`, `CommandProcessSnapshot`
+and `command_completion_event_id`. Use `CommandExecTool` or `PythonExecTool`
+to start a process, `ProcessReadTool` to read or wait with an output cursor,
+and `ProcessInputTool` to send input. Child processes, admission, retained
+output and process-tree cleanup are internal.
 
 Agent-run reporting calls `shutdown()` on its listening socket before `close()`,
 so an idle `accept()` in the listener thread wakes at once.
@@ -291,6 +295,10 @@ retain their final milestone so cleanup can distinguish submitted workers from
 work that never reached the executor. Worker stop and retired events remain
 thread-safe fences. Logical retirement and physical worker cleanup remain
 separate lifetimes.
+
+Within an HTTP session, provider adapters that wrap the same plugin backend
+share one close operation. Cleanup waits for the last runtime agent using
+that backend to retire.
 
 Set `YOKE_STATE_CHECKS=1` to raise on ownership invariant failures. Tests set it
 automatically. Runtime transitions log the machine, session, previous and next

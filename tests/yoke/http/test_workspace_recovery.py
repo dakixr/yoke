@@ -1,21 +1,22 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import override
 
-from fastapi.testclient import TestClient
 import pytest
+from fastapi.testclient import TestClient
 
+from tests.yoke.session_rows import stored_entry_bytes, stored_session_bytes
 from yoke.agent.models import Message
+from yoke.ai.providers.base import ProviderDefaults
 from yoke.cli.config import runtime as config_runtime
 from yoke.http.app import HttpAppSettings, create_app
-from tests.yoke.session_rows import stored_entry_bytes, stored_session_bytes
-
 
 TOKEN = "workspace-recovery-test"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 
-class TestProvider:
+class TestProvider(ProviderDefaults):
     __test__ = False
     supports_image_inputs = False
 
@@ -25,6 +26,10 @@ class TestProvider:
         self.gate = gate
         self.config = SimpleNamespace(model="workspace-qa")
 
+    @override
+    def current_model_id(self) -> str | None:
+        return self.config.model
+
     def complete(self, messages, tools):
         self.calls.append([message.plain_text_content or "" for message in messages])
         if self.gate is not None:
@@ -33,9 +38,11 @@ class TestProvider:
                 raise TimeoutError("provider gate not released")
         return Message.assistant("answered")
 
+    @override
     def fork_for_turn(self):
         return TestProvider(self.calls, self.closed, self.gate)
 
+    @override
     def close(self):
         self.closed.append(id(self))
 

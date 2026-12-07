@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from yoke.agent.loop.agent import RuntimeAgent
 from yoke.agent.provider_selection import ProviderSessionState
 from yoke.agent.provider_selection import (
     capture_provider_session_state as capture_provider_session_state,
@@ -13,9 +14,9 @@ from yoke.agent.provider_selection import set_agent_model as set_agent_model
 from yoke.agent.provider_selection import (
     switch_agent_provider_model as _switch_agent_provider_model,
 )
-from yoke.session.repository import SessionRecord
 from yoke.cli.config import CLIArgs
 from yoke.cli.providers.catalog import parse_provider_model_identifier
+from yoke.session.repository import SessionRecord
 
 
 def apply_session_provider_defaults(
@@ -25,21 +26,18 @@ def apply_session_provider_defaults(
     """Fill unset CLI args from persisted session provider state."""
     if args.model is not None and args.model_source != "session":
         return
-    if getattr(args, "model", None) is None and session_state.model_id:
+    if args.model is None and session_state.model_id:
         args.model_source = "session"
         if session_state.provider_name:
             args.model = f"{session_state.provider_name}:{session_state.model_id}"
         else:
             args.model = session_state.model_id
-    if (
-        getattr(args, "reasoning_effort", None) is None
-        and session_state.reasoning_effort
-    ):
+    if args.reasoning_effort is None and session_state.reasoning_effort:
         args.reasoning_effort = session_state.reasoning_effort
 
 
 def switch_agent_provider_model(
-    agent: object,
+    agent: RuntimeAgent,
     *,
     args: CLIArgs,
     qualified_model_id: str,

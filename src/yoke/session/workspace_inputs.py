@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from yoke.session.admissions import AdmissionSnapshot, AdmissionStore
-from yoke.session.queue import PromptQueueTransaction
 from yoke.session.input_lifecycle import InputEvents
+from yoke.session.queue import PromptQueueTransaction
 
 
 def reconcile_workspace_inputs(
@@ -36,7 +36,7 @@ def reconcile_workspace_inputs(
     if not repair:
         return False
     from yoke.session.input_lifecycle import InputLifecycle
-    from yoke.session.input_phase import InputEvent, Paused, PauseCause
+    from yoke.session.input_phase import InputEvent, PauseCause, Paused
 
     lifecycle = InputLifecycle(admissions, events)
     changed = False

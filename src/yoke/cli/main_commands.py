@@ -1,7 +1,5 @@
 """Typer command handlers for the yoke CLI."""
 
-# ruff: noqa: E501
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -13,11 +11,27 @@ from yoke.cli.commands.resume import register_resume_command
 from yoke.cli.main_core import CWD, _run_lazy_typer_app, build_cli_args
 from yoke.cli.main_utility_commands import register_utility_commands
 
+_DELEGATE_CONTEXT_SETTINGS: dict[str, object] = {
+    "allow_extra_args": True,
+    "ignore_unknown_options": True,
+    "help_option_names": [],
+}
+
 
 def register_commands(app: typer.Typer) -> None:
     """Attach all CLI command handlers to *app*."""
-
     register_utility_commands(app)
+    _register_root_callback(app)
+    _register_login_command(app)
+    _register_serve_command(app)
+    _register_acp_command(app)
+    register_resume_command(app)
+    _register_session_handoff_command(app)
+    _register_delegate_commands(app)
+
+
+def _register_root_callback(app: typer.Typer) -> None:
+    """Run the interactive or headless terminal when no subcommand is given."""
 
     @app.callback()
     def cli(
@@ -118,6 +132,10 @@ def register_commands(app: typer.Typer) -> None:
             )
         )
 
+
+def _register_login_command(app: typer.Typer) -> None:
+    """Attach ``yoke login``."""
+
     @app.command()
     def login(
         name: Annotated[
@@ -129,6 +147,10 @@ def register_commands(app: typer.Typer) -> None:
         from yoke.cli.providers.app import providers_login
 
         providers_login(name)
+
+
+def _register_serve_command(app: typer.Typer) -> None:
+    """Attach ``yoke serve``."""
 
     @app.command()
     def serve(
@@ -254,6 +276,10 @@ def register_commands(app: typer.Typer) -> None:
             raise typer.Exit(1) from exc
         raise typer.Exit(result)
 
+
+def _register_acp_command(app: typer.Typer) -> None:
+    """Attach ``yoke acp``."""
+
     @app.command()
     def acp(
         url: Annotated[
@@ -289,13 +315,9 @@ def register_commands(app: typer.Typer) -> None:
             raise typer.Exit(2)
         raise typer.Exit(run_acp(url, token))
 
-    _DELEGATE_CONTEXT_SETTINGS = {
-        "allow_extra_args": True,
-        "ignore_unknown_options": True,
-        "help_option_names": [],
-    }
 
-    register_resume_command(app)
+def _register_session_handoff_command(app: typer.Typer) -> None:
+    """Attach ``yoke session-handoff``."""
 
     @app.command("session-handoff")
     def session_handoff(
@@ -368,6 +390,10 @@ def register_commands(app: typer.Typer) -> None:
             click.echo(handoff.model_dump_json(indent=2))
             return
         click.echo(render_session_handoff_markdown(handoff), nl=False)
+
+
+def _register_delegate_commands(app: typer.Typer) -> None:
+    """Attach the lazily imported sub-application commands."""
 
     @app.command(
         context_settings=_DELEGATE_CONTEXT_SETTINGS,

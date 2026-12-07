@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from yoke.cli.backend.daemon import DaemonSessionBackend
-
 from yoke.agent.models import Message
+from yoke.cli.backend.daemon import DaemonActiveSession, DaemonSessionBackend
 from yoke.cli.config import CLIArgs
 from yoke.cli.interactive.basic import run_basic_interactive_cli
 from yoke.cli.interactive.common import (
@@ -22,9 +21,7 @@ from yoke.cli.interactive.renderer import (
 from yoke.cli.interactive.renderer import (
     format_bottom_toolbar as format_bottom_toolbar,
 )
-from yoke.cli.render import OutputStream
-from yoke.cli.render import build_console
-from yoke.cli.backend.daemon import DaemonActiveSession
+from yoke.cli.render import OutputStream, build_console
 
 
 def run_interactive_cli(

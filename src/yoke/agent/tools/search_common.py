@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 # launchd starts GUI daemons with a minimal PATH that omits Homebrew prefixes.
@@ -70,7 +70,7 @@ def parse_rg_json_items(stdout: str, *, only_matching: bool) -> list[dict[str, o
             continue
         try:
             event = json.loads(line)
-        except Exception:
+        except Exception:  # noqa: BLE001 - skip malformed search output lines
             continue
         if not isinstance(event, dict) or event.get("type") not in {
             "match",
@@ -105,15 +105,15 @@ def parse_rg_json_items(stdout: str, *, only_matching: bool) -> list[dict[str, o
         if only_matching and kind == "context":
             continue
         if only_matching:
-            for submatch in submatches:
-                matches.append(
-                    {
-                        "kind": "match",
-                        "path": path,
-                        "line": data.get("line_number"),
-                        **submatch,
-                    }
-                )
+            matches.extend(
+                {
+                    "kind": "match",
+                    "path": path,
+                    "line": data.get("line_number"),
+                    **submatch,
+                }
+                for submatch in submatches
+            )
             continue
         matches.append(
             {
@@ -153,9 +153,7 @@ def path_detail(value: str, root: Path) -> dict[str, object]:
         "path": value,
         "type": kind,
         "size_bytes": info.st_size,
-        "modified_at": datetime.fromtimestamp(
-            info.st_mtime, tz=timezone.utc
-        ).isoformat(),
+        "modified_at": datetime.fromtimestamp(info.st_mtime, tz=UTC).isoformat(),
     }
 
 
@@ -169,7 +167,7 @@ def bound_text(text: str, limit: int) -> tuple[str, bool]:
 def run_search_process(
     command: list[str],
     cwd: Path,
-    render: Callable[[str, str, list[str], int], dict[str, object]],
+    render: Callable[[str, str, int], dict[str, object]],
     *,
     cancel: threading.Event | None,
     capture_limit: int,
@@ -217,7 +215,7 @@ def run_search_process(
         stdout = buffers["out"].decode("utf-8", errors="replace")
         stderr = buffers["err"].decode("utf-8", errors="replace")
         effective_code = 0 if truncated and code not in {0, 1} else code
-        result = render(stdout, stderr, command, effective_code)
+        result = render(stdout, stderr, effective_code)
         if truncated:
             result["truncated"] = True
         result["complete"] = not result.get("truncated", False)

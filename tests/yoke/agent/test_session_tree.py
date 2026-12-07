@@ -1,36 +1,38 @@
 from __future__ import annotations
 
-# ruff: noqa: D100, D103, S101
-
 import inspect
 import json
 from typing import cast
 
 import pytest
 
-from yoke.agent.models import CompactionHandoff
-from yoke.agent.models import ConversationEntry
-from yoke.agent.models import MemorySnapshot
-from yoke.agent.models import Message
-from yoke.agent.models import MessageImageURL
-from yoke.agent.models import MessageImageURLContentPart
-from yoke.agent.models import MessageTextContentPart
-from yoke.agent.models import ToolCall
-from yoke.agent.models import ToolFunction
+from yoke.agent.models import (
+    CompactionHandoff,
+    ConversationEntry,
+    MemorySnapshot,
+    Message,
+    MessageImageURL,
+    MessageImageURLContentPart,
+    MessageTextContentPart,
+    ToolCall,
+    ToolFunction,
+)
+from yoke.agent.session_tree import (
+    AuditProjection,
+    DuplicateEntryError,
+    EntryRef,
+    ForeignEntryError,
+    ForwardParentError,
+    InvalidCurrentError,
+    InvalidToolSequenceError,
+    MissingParentError,
+    ParentCycleError,
+    ProviderProjection,
+    RuntimeProjection,
+    ScrollbackProjection,
+    SessionTree,
+)
 from yoke.agent.skills.models import ActiveSkill
-from yoke.agent.session_tree import AuditProjection
-from yoke.agent.session_tree import DuplicateEntryError
-from yoke.agent.session_tree import EntryRef
-from yoke.agent.session_tree import ForeignEntryError
-from yoke.agent.session_tree import ForwardParentError
-from yoke.agent.session_tree import InvalidCurrentError
-from yoke.agent.session_tree import InvalidToolSequenceError
-from yoke.agent.session_tree import MissingParentError
-from yoke.agent.session_tree import ParentCycleError
-from yoke.agent.session_tree import ProviderProjection
-from yoke.agent.session_tree import RuntimeProjection
-from yoke.agent.session_tree import ScrollbackProjection
-from yoke.agent.session_tree import SessionTree
 
 _MEMORY_PREFIX = (
     "Another language model started to solve this problem and produced a "

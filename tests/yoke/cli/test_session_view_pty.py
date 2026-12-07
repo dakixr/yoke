@@ -17,14 +17,14 @@ from prompt_toolkit.output.vt100 import Vt100_Output
 
 from yoke.agent.loop import RuntimeAgent
 from yoke.agent.models import Message
-from yoke.ai.providers.base import Provider, ProviderCancelledError
+from yoke.ai.providers.base import ProviderCancelledError, ProviderDefaults
 from yoke.cli.config import CLIArgs
 from yoke.cli.interactive.prompt.app import run_prompt_toolkit_cli
 
 from .terminal_daemon_support import terminal as terminal
 
 
-class PtyProvider(Provider):
+class PtyProvider(ProviderDefaults):
     def __init__(self):
         self.first = threading.Event()
         self.second = threading.Event()
@@ -64,9 +64,9 @@ def test_live_pty_idle_queue_promotion_spinner_and_escape_stop(
     ready, stopped, completed = (threading.Event() for _ in range(3))
     errors = []
     toolbars = []
-    from yoke.cli.interactive.prompt import rendering
+    from yoke.cli.interactive.prompt import app
 
-    original = rendering.build_prompt_toolbar
+    original = app.build_prompt_toolbar
 
     def toolbar_factory(**kwargs):
         toolbar = original(**kwargs)
@@ -78,7 +78,7 @@ def test_live_pty_idle_queue_promotion_spinner_and_escape_stop(
 
         return get
 
-    monkeypatch.setattr(rendering, "build_prompt_toolbar", toolbar_factory)
+    monkeypatch.setattr(app, "build_prompt_toolbar", toolbar_factory)
 
     def on_created(value):
         session = cast(PromptSession[str], value)

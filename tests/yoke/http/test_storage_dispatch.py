@@ -43,7 +43,7 @@ def test_request_storage_runs_off_the_event_loop(
             verb, path, body = "PATCH", "", {"title": "Renamed"}
         original = getattr(owner, method)
 
-        def blocked(*args, **kwargs):  # noqa: ANN202
+        def blocked(*args, **kwargs):
             assert get_ident() != loop_thread
             started.set()
             assert release.wait(3)
@@ -74,7 +74,7 @@ def test_catalog_failure_warns_with_provider_and_exception_type(
     )
     catalog = catalog_service.CatalogService()
 
-    def unavailable(_provider):  # noqa: ANN202
+    def unavailable(_provider):
         raise OSError("private endpoint detail")
 
     monkeypatch.setattr(catalog, "_provider_models", unavailable)
@@ -90,12 +90,12 @@ def test_manual_title_cannot_be_overwritten_by_a_final_save(
 ) -> None:
     import asyncio
 
+    from tests.yoke.http.test_runtime_ownership import _execution, _runtime
     from yoke.agent.loop import AgentResult
     from yoke.agent.models import ConversationEntry, Message
     from yoke.http.models.session import SessionPatchRequest
     from yoke.http.runtime.turns import TurnOutcome
     from yoke.http.services.session_service import SessionService
-    from tests.yoke.http.test_runtime_ownership import _execution, _runtime
 
     registry, runtime = _runtime(tmp_path)
     service = SessionService(
@@ -107,7 +107,7 @@ def test_manual_title_cannot_be_overwritten_by_a_final_save(
     started, release = Event(), Event()
     original = runtime.store.save
 
-    def blocked_save(*args, **kwargs):  # noqa: ANN202
+    def blocked_save(*args, **kwargs):
         started.set()
         assert release.wait(3)
         return original(*args, **kwargs)

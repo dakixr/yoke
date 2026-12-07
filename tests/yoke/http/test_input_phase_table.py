@@ -5,13 +5,13 @@ import pytest
 from yoke.session.input_phase import (
     IllegalTransition,
     InputEvent,
-    Queued,
-    Paused,
     PauseCause,
+    Paused,
     Promoted,
+    Queued,
+    Removed,
     Running,
     Settled,
-    Removed,
     next_phase,
 )
 

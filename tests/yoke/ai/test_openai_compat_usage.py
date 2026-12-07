@@ -1,11 +1,8 @@
-# ruff: noqa: D100, D103, S101
-
 from __future__ import annotations
 
 import pytest
 
-from yoke.agent.models import Message
-from yoke.agent.models import MessageTextContentPart
+from yoke.agent.models import Message, MessageTextContentPart
 from yoke.ai.providers.openai_compat.content import (
     serialize_message_for_openai,
 )

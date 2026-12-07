@@ -4,19 +4,21 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 
 from pydantic import ValidationError
 from pydantic_core import PydanticSerializationError
 
 from yoke._file_io import atomic_write_text
-from yoke.agent.persistence.models import AGENT_STATE_FORMAT
-from yoke.agent.persistence.models import AGENT_STATE_SCHEMA_VERSION
-from yoke.agent.persistence.models import AgentStateLoadError
-from yoke.agent.persistence.models import AgentStateSaveError
-from yoke.agent.persistence.models import AgentStateSnapshot
-from yoke.agent.persistence.models import utc_timestamp
+from yoke.agent.persistence.models import (
+    AGENT_STATE_FORMAT,
+    AGENT_STATE_SCHEMA_VERSION,
+    AgentStateLoadError,
+    AgentStateSaveError,
+    AgentStateSnapshot,
+    utc_timestamp,
+)
 from yoke.agent.state import AgentState
 
 
@@ -50,7 +52,7 @@ def write_agent_state_snapshot(
     path: str | os.PathLike[str],
     state: AgentState,
     *,
-    metadata: dict[str, Any] | None = None,
+    metadata: Mapping[str, object] | None = None,
     atomic: bool = True,
 ) -> Path:
     """Write a durable agent state snapshot and return its path."""
@@ -90,7 +92,7 @@ def write_agent_state_snapshot_model(
     return resolved
 
 
-def _validate_envelope(payload: dict[str, Any], *, strict: bool) -> None:
+def _validate_envelope(payload: Mapping[str, object], *, strict: bool) -> None:
     if payload.get("format") != AGENT_STATE_FORMAT:
         raise AgentStateLoadError(
             f"Unsupported agent state format: {payload.get('format')!r}."

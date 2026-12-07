@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-# ruff: noqa: S101
-
 import os
 import shutil
 import subprocess
@@ -11,12 +9,12 @@ from pathlib import Path
 
 import pytest
 
+from tests.markers import skip_in_ci
 from yoke.agent.tools.shell import (
     build_cmd_command,
     build_powershell_command,
     rewrite_powershell_command,
 )
-from tests.markers import skip_in_ci
 
 
 def test_current_python_executable_prefers_active_virtualenv(
@@ -94,7 +92,7 @@ def test_windows_powershell_native_stderr_does_not_fail_successful_command(
         Path(shell_exe).name.lower(),
     )
 
-    completed = subprocess.run(  # noqa: S603
+    completed = subprocess.run(
         command,
         env=env,
         capture_output=True,
@@ -123,7 +121,7 @@ def test_windows_powershell_still_propagates_real_exceptions(
         Path(shell_exe).name.lower(),
     )
 
-    completed = subprocess.run(  # noqa: S603
+    completed = subprocess.run(
         command,
         env=env,
         capture_output=True,
@@ -152,7 +150,7 @@ def test_windows_powershell_still_fails_nonterminating_errors(
         Path(shell_exe).name.lower(),
     )
 
-    completed = subprocess.run(  # noqa: S603
+    completed = subprocess.run(
         command,
         env=env,
         capture_output=True,
@@ -198,7 +196,7 @@ def test_build_cmd_command_runs_quoted_batch_path(tmp_path) -> None:
         "cmd.exe", f'"{bat_path}" "arg with spaces" "{output_path}"'
     )
 
-    completed = subprocess.run(  # noqa: S603
+    completed = subprocess.run(
         command,
         capture_output=True,
         text=True,

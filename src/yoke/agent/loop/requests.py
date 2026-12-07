@@ -195,7 +195,7 @@ class ModelRequests:
         except ProviderCancelledError as exc:
             # A stop is not a failed compaction: record nothing, end the run.
             raise AgentStoppedError() from exc
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - a failed hook becomes an audited tool failure
             metadata: dict[str, object] = {
                 "ok": False,
                 "estimated_input_tokens": estimated_input_tokens,
@@ -277,7 +277,7 @@ class ModelRequests:
         newest_message = self.runtime.context_manager.newest_real_user_message(context)
         if newest_message is None:
             return
-        max_images = getattr(self.runtime.provider, "max_images_per_message", None)
+        max_images = self.runtime.provider.max_images_per_message
         image_count = self.runtime.context_manager.message_image_count(newest_message)
         if max_images is not None and image_count > max_images:
             raise ProviderError(

@@ -3,16 +3,24 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from pathlib import Path
+from typing import TYPE_CHECKING, Protocol
 
 from pydantic import BaseModel
 
-from yoke.agent.models import ConversationEntry
-from yoke.agent.models import Message
-from yoke.agent.session_tree import ConversationProjection
-from yoke.agent.session_tree import SessionTree
-from yoke.agent.skills.models import ActiveSkill
-from yoke.agent.skills.models import SkillSpec
+from yoke.agent.models import ConversationEntry, Message
+from yoke.agent.session_tree import ConversationProjection, SessionTree
+from yoke.agent.skills.models import ActiveSkill, SkillSpec
+
+if TYPE_CHECKING:
+    from yoke.agent.loop.agent import RuntimeAgent
+    from yoke.agent.skills.registry import SkillRegistry
+
+
+class ConversationSource(Protocol):
+    """An agent whose structured conversation can be captured."""
+
+    @property
+    def conversation_entries(self) -> Sequence[ConversationEntry]: ...
 
 
 class AgentState(BaseModel):
@@ -29,43 +37,43 @@ class AgentState(BaseModel):
 
 
 def capture_agent_state(
-    agent: object,
+    agent: ConversationSource,
     *,
     messages: Sequence[Message] | None = None,
     conversation_entries: Sequence[ConversationEntry] | None = None,
 ) -> AgentState:
-    """Capture structured state from an agent-like object.
+    """Capture structured state from an agent.
 
-    Structured conversation entries take precedence over transcript messages
-    because they preserve memory snapshots and compaction handoffs.
+    Explicit conversation entries take precedence over explicit transcript
+    messages, which take precedence over the agent's own entries. Entries
+    preserve memory snapshots and compaction handoffs. Skill state is captured
+    from runtime agents only.
     """
-    resolved_entries = _copy_conversation_entries(
-        conversation_entries
-        if conversation_entries is not None
-        else _agent_conversation_entries(agent)
-    )
-    if resolved_entries is None:
-        resolved_entries = conversation_entries_from_messages(
-            messages if messages is not None else _agent_messages(agent)
-        )
+    from yoke.agent.loop.agent import RuntimeAgent
+
+    if conversation_entries is not None:
+        resolved_entries = _copy_conversation_entries(conversation_entries)
+    elif messages is not None:
+        resolved_entries = conversation_entries_from_messages(messages)
+    else:
+        resolved_entries = _copy_conversation_entries(agent.conversation_entries)
+    if not isinstance(agent, RuntimeAgent):
+        return AgentState(conversation_entries=resolved_entries)
     return AgentState(
         conversation_entries=resolved_entries,
-        active_skills=_agent_active_skills(agent),
-        skill_dirs=_agent_skill_dirs(agent),
+        active_skills=[skill.model_copy(deep=True) for skill in agent.active_skills],
+        skill_dirs=_skill_dirs(agent.skill_registry),
     )
 
 
 def hydrate_agent_state(
-    agent: object,
+    agent: RuntimeAgent,
     state: AgentState,
     *,
     available_skills: Sequence[SkillSpec] | None = None,
 ) -> None:
-    """Hydrate an agent-like object from structured state."""
-    load_conversation = getattr(agent, "load_conversation", None)
-    if not callable(load_conversation):
-        raise TypeError("Agent does not support structured state hydration.")
-    load_conversation(
+    """Hydrate a runtime agent from structured state."""
+    agent.load_conversation(
         conversation_entries=state.conversation_entries,
         available_skills=available_skills,
         active_skills=state.active_skills,
@@ -110,51 +118,13 @@ def active_branch_entries(
     return [entry.model_copy(deep=True) for entry in projection.runtime_entries]
 
 
-def _agent_conversation_entries(
-    agent: object,
-) -> Sequence[ConversationEntry] | None:
-    value = getattr(agent, "conversation_entries", None)
-    if isinstance(value, Sequence):
-        return value
-    return None
-
-
-def _agent_messages(agent: object) -> Sequence[Message] | None:
-    value = getattr(agent, "messages", None)
-    if isinstance(value, Sequence):
-        return value
-    return None
-
-
-def _agent_active_skills(agent: object) -> list[ActiveSkill] | None:
-    value = getattr(agent, "active_skills", None)
-    if not isinstance(value, Sequence):
+def _skill_dirs(registry: SkillRegistry | None) -> list[str] | None:
+    if registry is None:
         return None
-    return [
-        skill.model_copy(deep=True) for skill in value if isinstance(skill, ActiveSkill)
-    ]
-
-
-def _agent_skill_dirs(agent: object) -> list[str] | None:
-    registry = getattr(agent, "skill_registry", None)
-    skills = getattr(registry, "skills", None)
-    if not isinstance(skills, Sequence):
-        return None
-    paths: set[str] = set()
-    for skill in skills:
-        root = getattr(skill, "root", None)
-        if isinstance(root, Path):
-            paths.add(str(root.parent))
-    return sorted(paths)
+    return sorted({str(skill.root.parent) for skill in registry.skills})
 
 
 def _copy_conversation_entries(
-    entries: Sequence[ConversationEntry] | None,
-) -> list[ConversationEntry] | None:
-    if entries is None:
-        return None
-    return [
-        entry.model_copy(deep=True)
-        for entry in entries
-        if isinstance(entry, ConversationEntry)
-    ]
+    entries: Sequence[ConversationEntry],
+) -> list[ConversationEntry]:
+    return [entry.model_copy(deep=True) for entry in entries]

@@ -5,18 +5,18 @@ from __future__ import annotations
 from pathlib import Path
 from threading import Lock
 
-from yoke.cli.image_input import ImageAttachment
-from yoke.cli.interactive.common import PromptCliState
+from yoke.cli.backend.daemon import DaemonActiveSession
 from yoke.cli.backend.daemon.queue import (
     PromptQueueRevisionConflict,
     commit_prompt_queue,
 )
+from yoke.cli.image_input import ImageAttachment
+from yoke.cli.interactive.common import PromptCliState
 from yoke.cli.interactive.queue.snapshot import (
     queue_ensure_session,
     queue_refresh_if_changed,
     queue_reload,
 )
-from yoke.cli.backend.daemon import DaemonActiveSession
 from yoke.session.queue import remove_occurrences
 
 
@@ -28,6 +28,7 @@ def attach_pending_image(
     attachment: ImageAttachment,
 ) -> None:
     """Persist one image append without replacing stale prompt values."""
+    del state_lock  # Shared mutation signature; image edits serialize on queue_lock.
     with state.queue_lock:
         queue_ensure_session(state, active_session)
         while True:
@@ -46,6 +47,7 @@ def remove_pending_image(
     index: int = -1,
 ) -> ImageAttachment | None:
     """Persist removal of the selected image while preserving queue items."""
+    del state_lock  # Shared mutation signature; image edits serialize on queue_lock.
     with state.queue_lock:
         queue_ensure_session(state, active_session)
         queue_refresh_if_changed(state, active_session)
@@ -86,6 +88,7 @@ def consume_pending_images(
     images: list[ImageAttachment] | None = None,
 ) -> list[ImageAttachment]:
     """Persist consumption of one submission's stable image snapshot."""
+    del state_lock  # Shared mutation signature; image edits serialize on queue_lock.
     with state.queue_lock:
         queue_ensure_session(state, active_session)
         queue_refresh_if_changed(state, active_session)

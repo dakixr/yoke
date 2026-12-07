@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from yoke.daemon.transport import Endpoint
 from typing import Annotated
 
 import typer
+
+from yoke.daemon.transport import Endpoint
 
 daemon_app = typer.Typer(
     add_completion=False,

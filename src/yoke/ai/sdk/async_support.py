@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+import contextlib
 import threading
+from collections.abc import Callable
 
 
 async def run_sync_cooperatively[ResultT](
@@ -36,10 +37,8 @@ def observe_worker[ResultT](worker: asyncio.Task[ResultT]) -> None:
 
 def _consume_worker_outcome(worker: asyncio.Task[object]) -> None:
     """Retrieve a detached worker's result so failures are not leaked."""
-    try:
+    with contextlib.suppress(BaseException):
         worker.result()
-    except BaseException:
-        pass
 
 
 async def drain_worker[ResultT](
@@ -51,9 +50,9 @@ async def drain_worker[ResultT](
             await asyncio.shield(worker)
         except asyncio.CancelledError:
             continue
-        except BaseException:
+        except BaseException:  # noqa: BLE001 - any non-cancellation outcome ends the wait; result() below reports it
             break
     try:
         return worker.result()
-    except BaseException as exc:
+    except BaseException as exc:  # noqa: BLE001 - the worker outcome, including interrupts, is returned to the caller
         return exc

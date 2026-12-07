@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from .models import SessionHandoff
-from .models import SessionHandoffMessage
+from .models import SessionHandoff, SessionHandoffMessage
 
 
 def render_session_handoff_markdown(handoff: SessionHandoff) -> str:

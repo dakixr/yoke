@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-
 import pytest
 
 from tests.yoke.provider_projection.recording import answer, tool_calls

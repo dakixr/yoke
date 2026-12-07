@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+from typing import override
 
 import httpx
 import pytest
 from acp import RequestError
 
+from tests.yoke.acp.test_bridge import FixtureNative
 from yoke.acp.bridge import YokeAcpAgent
 from yoke.acp.state import ActiveTurn
-from tests.yoke.acp.test_bridge import FixtureNative
 
 
 class LifecycleNative(FixtureNative):
@@ -20,6 +21,7 @@ class LifecycleNative(FixtureNative):
         self.running = True  # Another client's turn owns the runtime.
         self.cancel_calls = 0
 
+    @override
     async def respond(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path.endswith("/input"):
@@ -242,16 +244,16 @@ def test_real_daemon_cancel_removes_acp_queue_without_stopping_other_client(
                     native.turn("shared", "ACP queued", "owned", work, emit)
                 )
                 await asyncio.wait_for(admitted.wait(), 3)
-                assert (await native.data("GET", "session/shared/input/owned"))[
+                assert (await native.record("GET", "session/shared/input/owned"))[
                     "phase"
                 ] == "queued"
                 work.cancel = True
                 work.wake.set()
                 assert await asyncio.wait_for(prompt, 3) == "cancelled"
-                assert (await native.data("GET", "session/shared/input/owned"))[
+                assert (await native.record("GET", "session/shared/input/owned"))[
                     "phase"
                 ] == "removed"
-                assert (await native.data("GET", "session/shared/input/other"))[
+                assert (await native.record("GET", "session/shared/input/other"))[
                     "phase"
                 ] == "running"
                 assert not native.interrupted.is_set()
@@ -269,6 +271,7 @@ def test_real_daemon_cancel_removes_acp_queue_without_stopping_other_client(
 
 def test_input_snapshot_fences_older_paused_history() -> None:
     class SnapshotRaceNative(LifecycleNative):
+        @override
         async def respond(self, request: httpx.Request) -> httpx.Response:
             path = request.url.path
             if path.endswith("/input"):
@@ -337,6 +340,7 @@ def test_initialize_refuses_missing_required_feature(feature, value):
     from yoke.http.models.capabilities import FeatureFlags
 
     class CapabilityNative(FixtureNative):
+        @override
         async def respond(self, request):
             if request.url.path.endswith("/capabilities"):
                 features = FeatureFlags().model_dump(by_alias=True)

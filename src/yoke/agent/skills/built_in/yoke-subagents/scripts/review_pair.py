@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 from typing import Literal
 
 # Multiprocessing also imports this file as __mp_main__ when spawning tool workers.
@@ -23,8 +23,11 @@ from .orchestration_support import (
     json_payload,
     log_phase,
     observer_for,
+    parser,
+    preflight,
+    prepare_run,
+    write_json,
 )
-from .orchestration_support import parser, preflight, prepare_run, write_json
 
 
 class Review(BaseModel):
@@ -99,42 +102,42 @@ async def review_pair(
     )
     try:
         # Enter the coder's context before constructing the reviewer.
-        async with role_agent("coder", task, root, selection, run_dir) as coder:
-            async with role_agent(
-                "reviewer", task, root, selection, run_dir
-            ) as reviewer:
-                for iteration in range(1, max_reviews + 1):
-                    payload["latest_output_reviewed"] = False
-                    result = await coder.prompt_async(instruction)
-                    payload["latest_output"] = result.output
-                    review = await reviewer.prompt_async(
-                        "Inspect the actual scoped files against every acceptance criterion. "
-                        "Use the coder report as a lead, not evidence. Return nok for defects "
-                        "or unchecked code criteria. Report validation still owed by the parent.\n"
-                        f"Contract:\n{contract}\nCoder report:\n{result.output}",
-                        output_type=Review,
-                    )
-                    if review.structured is None:
-                        raise RuntimeError("Reviewer returned no structured verdict")
-                    verdict = review.structured
-                    history.append(
-                        {
-                            "iteration": iteration,
-                            "output": result.output,
-                            "review": verdict,
-                        }
-                    )
-                    payload["latest_output_reviewed"] = True
-                    write_json(run_dir / "review-history.json", history)
-                    if verdict.verdict == "ok":
-                        payload["status"] = "accepted"
-                        break
-                    # A final nok ends the loop, without producing an unreviewed revision.
-                    instruction = (
-                        f"Revise only the owned scope.\nContract:\n{contract}\n"
-                        f"Review:\n{json_payload(verdict)}"
-                    )
-    except Exception as error:
+        async with (
+            role_agent("coder", task, root, selection, run_dir) as coder,
+            role_agent("reviewer", task, root, selection, run_dir) as reviewer,
+        ):
+            for iteration in range(1, max_reviews + 1):
+                payload["latest_output_reviewed"] = False
+                result = await coder.prompt_async(instruction)
+                payload["latest_output"] = result.output
+                review = await reviewer.prompt_async(
+                    "Inspect the actual scoped files against every acceptance criterion. "
+                    "Use the coder report as a lead, not evidence. Return nok for defects "
+                    "or unchecked code criteria. Report validation still owed by the parent.\n"
+                    f"Contract:\n{contract}\nCoder report:\n{result.output}",
+                    output_type=Review,
+                )
+                if review.structured is None:
+                    raise RuntimeError("Reviewer returned no structured verdict")
+                verdict = review.structured
+                history.append(
+                    {
+                        "iteration": iteration,
+                        "output": result.output,
+                        "review": verdict,
+                    }
+                )
+                payload["latest_output_reviewed"] = True
+                write_json(run_dir / "review-history.json", history)
+                if verdict.verdict == "ok":
+                    payload["status"] = "accepted"
+                    break
+                # A final nok ends the loop, without producing an unreviewed revision.
+                instruction = (
+                    f"Revise only the owned scope.\nContract:\n{contract}\n"
+                    f"Review:\n{json_payload(verdict)}"
+                )
+    except Exception as error:  # noqa: BLE001 - the script reports every failure as JSON
         payload.update(status="error", error=repr(error))
     return payload
 
@@ -162,7 +165,7 @@ async def main() -> int:
             max_reviews=args.max_reviews,
             resume=args.resume,
         )
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - the script reports every failure as JSON
         payload = {"status": "error", "error": repr(error)}
         if args.resume:
             # Rejected input/preflight must not erase the last valid run's handoff.

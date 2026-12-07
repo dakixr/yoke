@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from yoke.agent.models import ConversationEntry
-from yoke.agent.session_tree import ConversationProjection
-from yoke.agent.session_tree import ConversationView
-from yoke.agent.session_tree import SessionTree
-from yoke.agent.session_tree import memory_message_has_continuation_note
-from yoke.agent.session_tree import parse_memory_message
-from yoke.agent.session_tree import render_memory_message
+from yoke.agent.session_tree import (
+    ConversationProjection,
+    ConversationView,
+    SessionTree,
+    memory_message_has_continuation_note,
+    parse_memory_message,
+    render_memory_message,
+)
 
 
 def project_conversation(

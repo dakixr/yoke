@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
-from contextlib import suppress
 import shutil
+from collections.abc import Generator
+from contextlib import contextmanager, suppress
 from threading import RLock
 
 
@@ -23,7 +22,7 @@ class TerminalOutputGate:
             return self._active_count > 0
 
     @contextmanager
-    def suppressing(self) -> Iterator[None]:
+    def suppressing(self) -> Generator[None]:
         """Suppress terminal writes until the fullscreen UI exits."""
         with self._lock:
             self._active_count += 1
@@ -56,7 +55,7 @@ def is_fullscreen_output_suppressed() -> bool:
 
 
 @contextmanager
-def suppress_terminal_output_for_fullscreen() -> Iterator[None]:
+def suppress_terminal_output_for_fullscreen() -> Generator[None]:
     """Mark terminal output unavailable during a fullscreen application."""
     with terminal_output_gate.suppressing():
         yield

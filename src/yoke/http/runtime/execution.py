@@ -4,25 +4,28 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import nullcontext
-from concurrent.futures import Executor, Future
 from collections.abc import Callable
+from concurrent.futures import Executor, Future
+from contextlib import nullcontext
 from threading import Lock
 
 from yoke.agent.activity import activity_status_for_event
 from yoke.agent.loop import AgentResult, AgentStoppedError
-from yoke.agent.state import capture_agent_state
 from yoke.agent.loop.agent import RuntimeAgent
 from yoke.agent.models import AgentContext, ConversationEntry
 from yoke.agent.observability import ToolTraceStore
+from yoke.agent.state import AgentState, capture_agent_state
+from yoke.ai.providers.base import ProviderError
 from yoke.http.reads.cache import SessionReadSnapshot
 from yoke.http.reads.message_index import SessionMessageIndex
+from yoke.http.runtime.collaborators import SessionRuntimeCore
 from yoke.http.runtime.completion import retain_cancelled_worker
 from yoke.http.runtime.entry_persistence import normalized_runtime_entry_count
 from yoke.http.runtime.factory import http_session_usage_metric_context
 from yoke.http.runtime.finalization import TurnFinalizer
 from yoke.http.runtime.owned_cleanup import execute_with_cleanup
-from yoke.http.runtime.persistence import TurnPersistence, run_blocking
+from yoke.http.runtime.persistence import run_blocking
+from yoke.http.runtime.phase import Activity
 from yoke.http.runtime.prompt_input import (
     validate_execution_images,
 )
@@ -31,8 +34,6 @@ from yoke.http.runtime.start import (
     RuntimeAppendPersistence,
     indexed_runtime_start,
 )
-from yoke.http.runtime.status import RuntimeStatus
-from yoke.http.runtime.phase import Activity
 from yoke.http.runtime.title import SessionTitleAutomation
 from yoke.http.runtime.turns import TurnExecution, TurnOutcome
 from yoke.http.runtime.workers import WorkerTracker
@@ -40,16 +41,15 @@ from yoke.http.runtime.workspace import (
     require_runtime_workspace,
     uses_workspace,
 )
-from yoke.http.services.event_broker import EventService
-from yoke.session import SessionRecord, SessionStore
 from yoke.http.services.client_session import ClientSession
+from yoke.session import SessionRecord
 
 LOGGER = logging.getLogger(__name__)
 
 
 def retire_owned(
     resources: SessionRuntimeResources,
-    agent: object | None,
+    agent: RuntimeAgent | None,
     preparation_cleanup: list[Future[None]],
 ) -> Future[None]:
     """Include cleanup started by a failed agent preparation before it returned."""
@@ -80,34 +80,28 @@ class TurnExecutor:
 
     def __init__(
         self,
-        session_id: str,
+        core: SessionRuntimeCore,
         *,
-        store: SessionStore,
-        events: EventService,
-        activity: RuntimeStatus,
-        resources: SessionRuntimeResources,
-        persistence: TurnPersistence,
         automatic_title: SessionTitleAutomation,
         tool_traces: ToolTraceStore,
         workers: WorkerTracker,
         executor: Executor,
-        active_slots: asyncio.Semaphore,
         finalizer: TurnFinalizer,
         message_index: SessionMessageIndex | None,
         indexed_runtime_seed: bool,
         activate_queued_skill: Callable[[str], None] | None = None,
     ) -> None:
-        self.session_id = session_id
-        self.store = store
-        self.events = events
-        self.activity = activity
-        self.resources = resources
-        self.persistence = persistence
+        self.session_id = core.session_id
+        self.store = core.store
+        self.events = core.events
+        self.activity = core.activity
+        self.resources = core.resources
+        self.persistence = core.persistence
+        self.active_slots = core.active_slots
         self.automatic_title = automatic_title
         self.tool_traces = tool_traces
         self.workers = workers
         self.executor = executor
-        self.active_slots = active_slots
         self.finalizer = finalizer
         self.activate_queued_skill = activate_queued_skill
         self.message_index = message_index
@@ -178,7 +172,7 @@ class TurnExecutor:
         except asyncio.CancelledError:
             cancelled = True
             raise
-        except Exception as exc:  # controller finalization boundary
+        except Exception as exc:  # noqa: BLE001 - controller finalization records every failure on the turn
             await self.finalizer.fail(execution, exc)
         finally:
             if worker is None:
@@ -325,7 +319,11 @@ class TurnExecutor:
                 )
             return TurnOutcome(agent=turn_agent, result=result)
         except AgentStoppedError:
-            state = capture_agent_state(turn_agent)
+            state = (
+                capture_agent_state(turn_agent)
+                if turn_agent is not None
+                else AgentState(conversation_entries=[])
+            )
             return TurnOutcome(
                 agent=turn_agent,
                 result=AgentResult(
@@ -336,8 +334,12 @@ class TurnExecutor:
                     status="stopped",
                 ),
             )
-        except BaseException as exc:  # worker boundary must report every failure
-            partial = getattr(exc, "partial_conversation_entries", None)
+        except BaseException as exc:  # noqa: BLE001 - the worker boundary must report every failure, including interrupts
+            partial = (
+                exc.partial_conversation_entries
+                if isinstance(exc, ProviderError)
+                else None
+            )
             if partial is None and turn_agent is not None:
                 partial = turn_agent.conversation_entries
             return TurnOutcome(

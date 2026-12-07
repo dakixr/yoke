@@ -1,21 +1,84 @@
-"""Shared ephemeral subprocess runtime for all MCP clients."""
+"""Shared ephemeral subprocess runtime and cooperative cancellation helpers."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import asynccontextmanager
-from typing import Any
+import codecs
 import threading
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 
-from anyio import CapacityLimiter
+from anyio import CancelScope, CapacityLimiter
 from anyio.to_thread import run_sync
 
 from yoke.agent.tools.base import LocalTool
+from yoke.agent.tools.command_process import CommandProcessManager
+from yoke.agent.tools.command_process.process import ManagedCommandProcess
 from yoke.mcp_server.execution import processes
 from yoke.mcp_server.execution.processes import ProcessRead
-from yoke.mcp_server.execution.process_manager import MCPProcessManager
-from yoke.mcp_server.execution.workers import admission, cancelled_result, settle
+
+
+class UTF8CommandProcess(ManagedCommandProcess):
+    """Managed command process with incremental UTF-8 character decoding."""
+
+    decoder_factory = staticmethod(
+        lambda: codecs.getincrementaldecoder("utf-8")(errors="replace")
+    )
+
+
+class MCPProcessManager(CommandProcessManager):
+    """Use the normal process lifecycle with a reader that retains whole characters."""
+
+    _managed_process_factory = UTF8CommandProcess
+
+
+async def settle[T](
+    operation: Callable[[], Awaitable[T]], cancel: threading.Event
+) -> T:
+    """Signal cancellation, then join work and its cleanup before propagating it."""
+
+    async def invoke() -> T:
+        return await operation()
+
+    worker = asyncio.create_task(invoke())
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        cancel.set()
+        with CancelScope(shield=True):
+            while not worker.done():
+                try:
+                    await asyncio.wait([worker])
+                except asyncio.CancelledError:
+                    continue
+        if not worker.cancelled():
+            worker.exception()
+        raise
+
+
+@asynccontextmanager
+async def admission(
+    semaphore: asyncio.Semaphore, cancelled: Callable[[], bool]
+) -> AsyncGenerator[bool]:
+    """Do not occupy a slot or start queued work after cooperative cancellation."""
+    acquired = False
+    try:
+        while not cancelled():
+            try:
+                await asyncio.wait_for(semaphore.acquire(), timeout=0.05)
+                acquired = True
+                break
+            except TimeoutError:
+                continue
+        yield acquired and not cancelled()
+    finally:
+        if acquired:
+            semaphore.release()
+
+
+def cancelled_result() -> dict[str, object]:
+    """Standard cancelled outcome for cooperative process admission."""
+    return {"ok": False, "reason": "cancelled", "cancelled": True}
 
 
 class ProcessRuntime:
@@ -44,7 +107,7 @@ class ProcessRuntime:
 
     async def read_process(
         self, request: ProcessRead, *, cancel: threading.Event | None = None
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         """Observe process history using capacity reserved for readers."""
         return await processes.read(
             self.manager,
@@ -55,7 +118,7 @@ class ProcessRuntime:
         )
 
     @asynccontextmanager
-    async def patch_guard(self) -> AsyncIterator[None]:
+    async def patch_guard(self) -> AsyncGenerator[None]:
         """Serialize patch recipes with individual apply_patch calls."""
         async with self._patch_lock:
             yield
@@ -72,8 +135,8 @@ class ProcessRuntime:
         async with self._total:
             if name == "apply_patch":
                 async with self._patch_lock:
-                    return await self._run_sync(tool)
-            return await self._run_sync(tool)
+                    return await run_sync(tool.execute)
+            return await run_sync(tool.execute)
 
     async def _process(
         self, name: str, tool: LocalTool, cancel: threading.Event
@@ -83,18 +146,12 @@ class ProcessRuntime:
             if not admitted:
                 return cancelled_result()
             if name == "process_input":
-                # Control cannot queue behind initial waits in either thread pool.
                 return await run_sync(tool.execute, limiter=self._control_threads)
-            # Queued starts must not reserve general operation capacity.
-            async with admission(self._total, cancel.is_set) as admitted:
-                if not admitted:
+            async with admission(self._total, cancel.is_set) as admitted_total:
+                if not admitted_total:
                     return cancelled_result()
                 return await asyncio.to_thread(tool.execute)
 
     async def close(self) -> None:
         """Terminate live children and discard all ephemeral coordination state."""
         await run_sync(self.manager.close)
-
-    @staticmethod
-    async def _run_sync(tool: LocalTool) -> dict[str, object]:
-        return await run_sync(tool.execute)

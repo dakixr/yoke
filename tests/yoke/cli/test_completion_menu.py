@@ -7,21 +7,18 @@ from dataclasses import dataclass
 from typing import cast
 
 import pytest
-from prompt_toolkit.buffer import Buffer
-from prompt_toolkit.buffer import CompletionState
+from prompt_toolkit.buffer import Buffer, CompletionState
 from prompt_toolkit.completion import Completion
 from prompt_toolkit.document import Document
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.key_binding.key_processor import KeyPressEvent
 from prompt_toolkit.keys import Keys
 
+from yoke.cli.interactive.completion import SkillMentionCompletion
 from yoke.cli.interactive.completion.menu import (
     apply_completion,
-)
-from yoke.cli.interactive.completion.menu import (
     register_completion_menu_key_bindings,
 )
-from yoke.cli.interactive.completion import SkillMentionCompletion
 
 
 @dataclass

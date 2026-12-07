@@ -5,6 +5,7 @@ from __future__ import annotations
 
 def test_runtime_preload_imports_turn_and_provider_modules():
     import sys
+
     from yoke.daemon.server import preload_runtime
 
     preload_runtime()
@@ -19,10 +20,10 @@ def test_runtime_preload_imports_turn_and_provider_modules():
 
 def test_fresh_build_tracks_dirty_contents_and_disk_version(tmp_path, monkeypatch):
     import subprocess
-    from yoke.daemon import build
-
     from itertools import count
     from types import SimpleNamespace
+
+    from yoke.daemon import build
 
     ticks = count(100, 3)
     monkeypatch.setattr(build, "time", SimpleNamespace(monotonic=lambda: next(ticks)))

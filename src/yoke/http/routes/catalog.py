@@ -2,16 +2,11 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
-from fastapi import Depends
-from fastapi import Query
-from fastapi import Request
+from fastapi import APIRouter, Depends, Query, Request
 
 from yoke.http.auth import require_auth
-from yoke.http.models.catalog import ModelListResponse
-from yoke.http.models.catalog import ProviderListResponse
+from yoke.http.models.catalog import ModelListResponse, ProviderListResponse
 from yoke.http.services.catalog_service import CatalogService
-
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 

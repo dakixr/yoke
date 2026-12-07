@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from contextlib import suppress
 import logging
-
 import os
-from pathlib import Path
 import shutil
 import socket
 import struct
+import sys
 import tempfile
 import threading
 import time
+from contextlib import suppress
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from yoke.agent_runs.protocol import OPERATION_TIMEOUT, receive, send
@@ -23,11 +23,14 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Only Linux reports peer credentials through SO_PEERCRED's ucred layout.
+PEER_CREDENTIALS = sys.platform == "linux"
+
 
 class Server:
     def __init__(self, registry: AgentRunRegistry) -> None:
         self.registry = registry
-        self.peer_credentials = hasattr(socket, "SO_PEERCRED")
+        self.peer_credentials = PEER_CREDENTIALS
         self.directory: str | None = None
         if self.peer_credentials:
             self.directory = tempfile.mkdtemp(prefix="yoke-runs-")
@@ -78,7 +81,7 @@ class Server:
                         pid, uid, _ = struct.unpack(
                             "3i",
                             connection.getsockopt(
-                                socket.SOL_SOCKET, getattr(socket, "SO_PEERCRED"), 12
+                                socket.SOL_SOCKET, socket.SO_PEERCRED, 12
                             ),
                         )
                         if uid != os.getuid():
@@ -89,11 +92,11 @@ class Server:
                             continue
                     result = self.registry.dispatch(frame, pid=pid)
                     send(connection, {"ok": True, **result}, deadline)
-                except Exception:
+                except Exception:  # noqa: BLE001 - one bad request cannot stop the dispatcher
                     logger.warning("Agent run dispatch failed", exc_info=True)
                     try:
                         send(connection, {"ok": False}, deadline)
-                    except Exception:
+                    except Exception:  # noqa: BLE001 - the peer may already be gone
                         logger.debug(
                             "Could not send agent run failure response", exc_info=True
                         )
@@ -103,7 +106,7 @@ class Server:
         try:
             with socket.socket(self.socket.family, socket.SOCK_STREAM) as wake:
                 wake.settimeout(OPERATION_TIMEOUT)
-                if self.socket.family == getattr(socket, "AF_UNIX", None):
+                if self.peer_credentials:
                     wake.connect(self.address)
                 else:
                     wake.connect(("127.0.0.1", self.socket.getsockname()[1]))

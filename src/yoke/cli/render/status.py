@@ -1,14 +1,13 @@
-"""Renderer classes for yoke CLI output."""
+"""Shared runtime-event parsing and CLI renderers."""
 
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from threading import Lock
 
-from rich.status import Status
 from rich.text import Text
 
-from yoke.agent.activity import activity_status_for_event
 from yoke.cli.render.base import (
     OutputStream,
     build_console,
@@ -31,20 +30,159 @@ from yoke.cli.render.scrollback import (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class ProviderWarningEvent:
+    """Provider retry, rate-limit, or recovery warning."""
+
+    message: str
+    status: str
+
+
+@dataclass(frozen=True, slots=True)
+class CompactionStartEvent:
+    """Context compaction summarization started."""
+
+    tokens: object
+
+    @property
+    def summary_text(self) -> str:
+        return f"summarizing {self.tokens} input tokens\u2026"
+
+
+@dataclass(frozen=True, slots=True)
+class CompactionEndEvent:
+    """Context compaction summarization finished."""
+
+    ok: bool
+    duration: object
+    response_chars: object = "?"
+    error: object = "unknown"
+
+    def format_line(self, *, compact: bool = False) -> str:
+        if self.ok:
+            if compact:
+                return f"compact: \u2713 {self.duration}s ({self.response_chars} chars)"
+            return f"\u2713 done in {self.duration}s (summary: {self.response_chars} chars)"
+        prefix = "compact: " if compact else ""
+        return f"{prefix}\u2717 failed after {self.duration}s ({self.error})"
+
+
+@dataclass(frozen=True, slots=True)
+class CompactionNoteEvent:
+    """Completed context compaction summary note."""
+
+    note: str
+
+
+@dataclass(frozen=True, slots=True)
+class CommentaryEvent:
+    """Assistant commentary phase update."""
+
+    text: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ToolStartEvent:
+    """Tool execution started with formatted preview."""
+
+    preview: str
+
+
+@dataclass(frozen=True, slots=True)
+class ToolEndEvent:
+    """Tool execution finished, with an error string if it failed."""
+
+    error: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ContextUsageEvent:
+    """Context window and per-turn token usage update."""
+
+    payload: dict[str, object]
+
+
+@dataclass(frozen=True, slots=True)
+class StatusOnlyEvent:
+    """Lifecycle event that only updates the activity status."""
+
+
+type RenderEvent = (
+    ProviderWarningEvent
+    | CompactionStartEvent
+    | CompactionEndEvent
+    | CompactionNoteEvent
+    | CommentaryEvent
+    | ToolStartEvent
+    | ToolEndEvent
+    | ContextUsageEvent
+    | StatusOnlyEvent
+)
+
+
+def parse_render_event(event: str, payload: dict[str, object]) -> RenderEvent | None:
+    """Parse one raw runtime event into a typed ``RenderEvent``."""
+    if is_provider_event(event):
+        return ProviderWarningEvent(
+            message=format_provider_event(event, payload),
+            status=provider_status_for_event(event),
+        )
+    match event:
+        case "compaction_summary_start":
+            return CompactionStartEvent(
+                tokens=payload.get("estimated_input_tokens", "?")
+            )
+        case "compaction_summary_end":
+            return CompactionEndEvent(
+                ok=bool(payload.get("ok", False)),
+                duration=payload.get("duration_seconds", "?"),
+                response_chars=payload.get("response_chars", "?"),
+                error=payload.get("error", "unknown"),
+            )
+        case "context_compaction":
+            return CompactionNoteEvent(note=format_compaction_note(payload))
+        case "context_usage":
+            return ContextUsageEvent(payload=payload)
+        case "model_start" | "model_end":
+            return StatusOnlyEvent()
+        case "assistant_message":
+            if payload.get("phase") != "commentary":
+                return None
+            content = payload.get("content")
+            text = (
+                content.strip()
+                if isinstance(content, str) and content.strip()
+                else None
+            )
+            return CommentaryEvent(text=text)
+        case "tool_execution_start":
+            tool_name = str(payload.get("tool_name", "tool"))
+            return ToolStartEvent(
+                preview=format_tool_preview(tool_name, payload.get("tool_arguments"))
+            )
+        case "tool_execution_end":
+            error = (
+                None
+                if payload.get("ok", False)
+                else (
+                    format_tool_result_error(payload) or "The tool returned an error."
+                )
+            )
+            return ToolEndEvent(error=error)
+        case _:
+            return None
+
+
 class StatusIndicator:
-    """Status indicator for headless and standard CLI turns."""
+    """Status and warning log renderer for headless CLI turns."""
 
     def __init__(
         self,
         stream: OutputStream,
         *,
-        animate: bool = True,
         headless: bool | None = None,
     ) -> None:
-        self._animate = animate
         self._console = build_console(stream)
-        self._status: Status | None = None
-        self._last_message = ""
         self._enabled = not (
             bool(os.environ.get("YOKE_HEADLESS")) if headless is None else headless
         )
@@ -52,193 +190,58 @@ class StatusIndicator:
         self._turn_has_tool_output = False
 
     def __enter__(self) -> StatusIndicator:
-        """Start the active status indicator when appropriate."""
+        """Reset turn output tracking."""
         with self._lock:
             self._turn_has_tool_output = False
-            if self._enabled and self._animate and self._console.is_terminal:
-                self._status = self._console.status(
-                    "[bold cyan]Thinking[/bold cyan]", spinner="dots"
-                )
-                self._status.start()
         return self
 
     def __exit__(self, _exc_type: object, _exc: object, _tb: object) -> None:
-        """Stop the active status indicator."""
-        self.clear()
-        return None
+        """Exit the status context."""
+        return
 
     def handle_event(self, event: str, payload: dict[str, object]) -> None:
         """Handle one agent runtime event."""
-        if is_provider_event(event):
-            self._handle_provider_event(event, payload)
+        parsed = parse_render_event(event, payload)
+        if parsed is None:
             return
-        if event == "compaction_summary_start":
-            if not self._turn_has_tool_output:
-                self._log_blank_line()
-            tokens = payload.get("estimated_input_tokens", "?")
-            self._log_event_line(
-                "compact",
-                f"summarizing {tokens} input tokens\u2026",
-                style="yellow",
-            )
+        match parsed:
+            case ProviderWarningEvent(message=message):
+                with self._lock:
+                    self._console.print(
+                        Text(f"warning {message}", style=PROVIDER_WARNING_STYLE)
+                    )
+            case CompactionStartEvent():
+                self._emit_tool_line(f"compact {parsed.summary_text}", style="yellow")
+            case CompactionEndEvent():
+                self._print_tty_line(f"compact {parsed.format_line()}", style="yellow")
+            case CompactionNoteEvent(note=note):
+                self._print_tty_line(f"Note {note}", style="yellow")
+            case CommentaryEvent(text=text) if text is not None:
+                with self._lock:
+                    if self._can_print_tty():
+                        print_scrollback_commentary(self._console, text)
+            case ToolStartEvent(preview=preview):
+                self._emit_tool_line(preview, style="dim")
+            case ToolEndEvent(error=error) if error is not None:
+                self._print_tty_line(error, style="dim")
+            case _:
+                return
+
+    def _can_print_tty(self) -> bool:
+        return self._enabled and self._console.is_terminal
+
+    def _print_tty_line(self, text: str, *, style: str) -> None:
+        with self._lock:
+            if self._can_print_tty():
+                self._console.print(Text(text, style=style))
+
+    def _emit_tool_line(self, text: str, *, style: str) -> None:
+        with self._lock:
+            if self._can_print_tty():
+                if not self._turn_has_tool_output:
+                    self._console.print()
+                self._console.print(Text(text, style=style))
             self._turn_has_tool_output = True
-            self._update_from_event(event, payload)
-            return
-        if event == "compaction_summary_end":
-            ok = payload.get("ok", False)
-            duration = payload.get("duration_seconds", "?")
-            if ok:
-                chars = payload.get("response_chars", "?")
-                self._log_event_line(
-                    "compact",
-                    f"\u2713 done in {duration}s (summary: {chars} chars)",
-                    style="yellow",
-                )
-            else:
-                error = payload.get("error", "unknown")
-                self._log_event_line(
-                    "compact",
-                    f"\u2717 failed after {duration}s ({error})",
-                    style="yellow",
-                )
-            self._update_from_event(event, payload)
-            return
-        if event == "context_compaction":
-            self._log_event_line(
-                "Note",
-                format_compaction_note(payload),
-                style="yellow",
-            )
-            self._update_from_event(event, payload)
-            return
-        if event == "model_start":
-            self._update_from_event(event, payload)
-            return
-        if event == "model_end":
-            self._update_from_event(event, payload)
-            return
-        if event == "assistant_message":
-            self._handle_assistant_message(payload)
-            return
-        if event == "tool_execution_start":
-            if not self._turn_has_tool_output:
-                self._log_blank_line()
-            tool_name = payload.get("tool_name", "tool")
-            tool_arguments = payload.get("tool_arguments")
-            self._log_event_line(
-                format_tool_preview(str(tool_name), tool_arguments),
-                style="dim",
-            )
-            self._turn_has_tool_output = True
-            self._update_from_event(event, payload)
-            return
-        if event == "tool_execution_end":
-            ok = payload.get("ok", False)
-            if not ok:
-                self._log_event_line(
-                    format_tool_result_error(payload) or "The tool returned an error.",
-                    style="dim",
-                )
-            self._update_from_event(event, payload)
-
-    def _handle_provider_event(
-        self,
-        event: str,
-        payload: dict[str, object],
-    ) -> None:
-        self._log_provider_warning(format_provider_event(event, payload))
-        self._update(provider_status_for_event(event))
-
-    def _handle_assistant_message(self, payload: dict[str, object]) -> None:
-        if payload.get("phase") != "commentary":
-            return
-        content = payload.get("content")
-        if isinstance(content, str) and content.strip():
-            self._log_commentary(content.strip())
-        self._update_from_event("assistant_message", payload)
-
-    def clear(self) -> None:
-        """Clear the active status line."""
-        with self._lock:
-            if self._status is not None:
-                self._status.stop()
-                self._status = None
-
-    def _update(self, message: str) -> None:
-        with self._lock:
-            self._last_message = message
-            if self._status is not None:
-                self._status.update(f"[bold cyan]{message}[/bold cyan]")
-
-    def _update_from_event(self, event: str, payload: dict[str, object]) -> None:
-        status = activity_status_for_event(
-            event,
-            payload,
-            current=self._last_message or "Thinking",
-        )
-        if status is not None:
-            self._update(status)
-
-    def _log_blank_line(self) -> None:
-        with self._lock:
-            if not self._enabled or not self._console.is_terminal:
-                return
-            had_status = self._status is not None
-            if had_status and self._status is not None:
-                self._status.stop()
-            self._console.print()
-            if had_status and self._animate:
-                self._status = self._console.status(
-                    f"[bold cyan]{self._last_message}[/bold cyan]",
-                    spinner="dots",
-                )
-                self._status.start()
-
-    def _log_event_line(
-        self, label_or_text: str, text: str | None = None, *, style: str
-    ) -> None:
-        with self._lock:
-            if not self._enabled or not self._console.is_terminal:
-                return
-            had_status = self._status is not None
-            if had_status and self._status is not None:
-                self._status.stop()
-            rendered = label_or_text if text is None else f"{label_or_text} {text}"
-            self._console.print(Text(rendered, style=style))
-            if had_status and self._animate:
-                self._status = self._console.status(
-                    f"[bold cyan]{self._last_message}[/bold cyan]",
-                    spinner="dots",
-                )
-                self._status.start()
-
-    def _log_provider_warning(self, text: str) -> None:
-        with self._lock:
-            had_status = self._status is not None
-            if had_status and self._status is not None:
-                self._status.stop()
-            self._console.print(Text(f"warning {text}", style=PROVIDER_WARNING_STYLE))
-            if had_status and self._animate:
-                self._status = self._console.status(
-                    f"[bold cyan]{self._last_message}[/bold cyan]",
-                    spinner="dots",
-                )
-                self._status.start()
-
-    def _log_commentary(self, text: str) -> None:
-        with self._lock:
-            if not self._enabled or not self._console.is_terminal:
-                return
-            had_status = self._status is not None
-            if had_status and self._status is not None:
-                self._status.stop()
-            print_scrollback_commentary(self._console, text)
-            if had_status and self._animate:
-                self._status = self._console.status(
-                    f"[bold cyan]{self._last_message}[/bold cyan]",
-                    spinner="dots",
-                )
-                self._status.start()
 
 
 class InteractiveRenderer:
@@ -256,67 +259,36 @@ class InteractiveRenderer:
 
     def __exit__(self, _exc_type: object, _exc: object, _tb: object) -> None:
         """Exit the renderer context."""
-        return None
+        return
 
     def handle_event(self, event: str, payload: dict[str, object]) -> None:
         """Handle one agent runtime event."""
-        if is_provider_event(event):
-            self._print_labeled_line(
-                "warn",
-                format_provider_event(event, payload),
-                style=PROVIDER_WARNING_STYLE,
-            )
+        parsed = parse_render_event(event, payload)
+        if parsed is None:
             return
-        if event == "compaction_summary_start":
-            tokens = payload.get("estimated_input_tokens", "?")
-            self._print_labeled_line(
-                "compact",
-                f"summarizing {tokens} input tokens\u2026",
-                style="yellow",
-            )
-            return
-        if event == "compaction_summary_end":
-            ok = payload.get("ok", False)
-            duration = payload.get("duration_seconds", "?")
-            if ok:
-                chars = payload.get("response_chars", "?")
+        match parsed:
+            case ProviderWarningEvent(message=message):
+                self._print_labeled_line("warn", message, style=PROVIDER_WARNING_STYLE)
+            case CompactionStartEvent():
+                self._print_labeled_line("compact", parsed.summary_text, style="yellow")
+            case CompactionEndEvent():
                 self._print_labeled_line(
-                    "compact",
-                    f"\u2713 done in {duration}s (summary: {chars} chars)",
-                    style="yellow",
+                    "compact", parsed.format_line(), style="yellow"
                 )
-            else:
-                error = payload.get("error", "unknown")
-                self._print_labeled_line(
-                    "compact",
-                    f"\u2717 failed after {duration}s ({error})",
-                    style="yellow",
-                )
-            return
-        if event == "context_compaction":
-            print_scrollback_notice(self._console, format_compaction_note(payload))
-            return
-        if event in {"model_start", "model_end"}:
-            return
-        if event == "assistant_message":
-            if payload.get("phase") == "commentary":
-                content = payload.get("content")
-                if isinstance(content, str) and content.strip():
-                    self.print_commentary(content.strip())
-            return
-        if event == "tool_execution_start":
-            if not self._turn_has_tool_output:
-                self._console.print()
-            tool_name = payload.get("tool_name", "tool")
-            tool_arguments = payload.get("tool_arguments")
-            self._print_event_line(format_tool_preview(str(tool_name), tool_arguments))
-            self._turn_has_tool_output = True
-            return
-        if event == "tool_execution_end" and not payload.get("ok", False):
-            self._print_event_line(
-                format_tool_result_error(payload) or "The tool returned an error."
-            )
-            self._turn_has_tool_output = True
+            case CompactionNoteEvent(note=note):
+                print_scrollback_notice(self._console, note)
+            case CommentaryEvent(text=text) if text is not None:
+                self.print_commentary(text)
+            case ToolStartEvent(preview=preview):
+                if not self._turn_has_tool_output:
+                    self._console.print()
+                self._print_event_line(preview)
+                self._turn_has_tool_output = True
+            case ToolEndEvent(error=error) if error is not None:
+                self._print_event_line(error)
+                self._turn_has_tool_output = True
+            case _:
+                return
 
     def print_intro(self) -> None:
         """Print the basic input-mode intro banner."""

@@ -20,11 +20,12 @@ from yoke.agent.models import (
     Message,
     MessageImageURLContentPart,
 )
+from yoke.ai.providers.base import ProviderDefaults
 from yoke.http.app import HttpAppSettings, create_app
 from yoke.session import SessionStore
 
 
-class RecordingProvider:
+class RecordingProvider(ProviderDefaults):
     supports_image_inputs = True
 
     def __init__(self) -> None:
@@ -41,7 +42,7 @@ class RecordingProvider:
 
 
 def app_for(root: Path, provider: RecordingProvider, *, indexed: bool = True):
-    app = create_app(
+    return create_app(
         HttpAppSettings(
             auth_token=TOKEN,
             session_directory=root / "sessions",
@@ -50,7 +51,6 @@ def app_for(root: Path, provider: RecordingProvider, *, indexed: bool = True):
             indexed_runtime_seed=indexed,
         )
     )
-    return app
 
 
 def submit(client: TestClient, input_id: str, prompt: dict, *, resume: bool = True):

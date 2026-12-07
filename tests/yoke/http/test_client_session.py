@@ -7,17 +7,18 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from yoke.agent.loop import RuntimeAgent
-from yoke.agent.models import Message, ToolCall, ToolFunction
-from yoke.agent.tools.write import WriteTool
-from yoke.http.app import HttpAppSettings, create_app
 from tests.yoke.http.test_runtime_lifetime_regressions import (
     TOKEN,
     _auth,
 )
+from yoke.agent.loop import RuntimeAgent
+from yoke.agent.models import Message, ToolCall, ToolFunction
+from yoke.agent.tools.write import WriteTool
+from yoke.ai.providers.base import ProviderDefaults
+from yoke.http.app import HttpAppSettings, create_app
 
 
-class ToolProvider:
+class ToolProvider(ProviderDefaults):
     def __init__(self, name: str, arguments: dict) -> None:
         self.name = name
         self.arguments = arguments

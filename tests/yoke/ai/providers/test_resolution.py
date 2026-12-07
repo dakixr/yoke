@@ -1,19 +1,33 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
-from typing import cast
+from typing import Any, Self, cast, override
 
+import httpx
 import pytest
+from pydantic import BaseModel
 
-from yoke.ai.providers.opencode_go import OpenCodeGoProvider
+from yoke.agent.budget import resolve_provider_compaction_budget
+from yoke.agent.models import Message
+from yoke.agent.multimodal import provider_supports_image_inputs
+from yoke.ai.providers.base import (
+    BaseProvider,
+    ModelCatalogProvider,
+    ProviderDefaults,
+    ProviderModelInfo,
+    provider_identity,
+)
 from yoke.ai.providers.credentials import save_provider_credential
-from yoke.ai.providers.plugins import create_custom_provider
-from yoke.ai.providers.plugins import LoadedProviderPlugin
-from yoke.ai.providers.resolution import build_provider
-from yoke.ai.providers.resolution import parse_provider_ref
-from yoke.ai.providers.resolution import provider_status
+from yoke.ai.providers.opencode_go import OpenCodeGoProvider
+from yoke.ai.providers.plugin_adapter import adapt_plugin_provider
+from yoke.ai.providers.plugins import LoadedProviderPlugin, create_custom_provider
+from yoke.ai.providers.resolution import (
+    build_provider,
+    parse_provider_ref,
+    provider_status,
+)
 from yoke.ai.providers.zai import ZAIProvider
 
 
@@ -170,9 +184,125 @@ def list_provider_models(context):
 
     provider = build_provider("demo", env={}, home=tmp_path)
 
-    custom_provider = cast(Any, provider)
-    assert custom_provider.config.model == "demo-model"
-    assert custom_provider.config.reasoning_effort == "thinking"
+    identity = provider_identity(provider)
+    assert identity.name == "demo"
+    assert identity.model == "demo-model"
+    assert identity.reasoning_effort == "thinking"
+
+
+def test_inherited_model_selection_accepts_config_without_reasoning_effort() -> None:
+    class Config(BaseModel):
+        model: str = "first"
+
+    class Plugin(BaseProvider[Config, httpx.Client]):
+        provider_name = "plugin"
+
+        def list_models(self) -> list[ProviderModelInfo]:
+            return [
+                ProviderModelInfo(
+                    id=model, display_name=model, context_window_tokens=1000
+                )
+                for model in ("first", "second")
+            ]
+
+    provider = Plugin()
+    provider.config = Config()
+    provider.set_model("second")
+    identity = provider_identity(provider)
+    assert identity.model == "second"
+    assert identity.reasoning_effort is None
+
+
+def test_module_catalog_supplies_missing_model_metadata_on_forks() -> None:
+    model = ProviderModelInfo(
+        id="text",
+        display_name="Text",
+        context_window_tokens=4096,
+        supports_image_inputs=False,
+    )
+
+    class Config(BaseModel):
+        model: str = "text"
+
+    class Plugin(BaseProvider[Config, httpx.Client]):
+        provider_name = "plugin"
+        supports_image_inputs = True
+        _owns_client = False
+
+        def __init__(self) -> None:
+            self.config = Config()
+
+        def list_models(self) -> list[ProviderModelInfo]:
+            return [model]
+
+        @override
+        def fork_for_turn(self) -> Self:
+            return type(self)()
+
+    provider = adapt_plugin_provider(
+        Plugin(), name="plugin", load_catalog=lambda: [model]
+    )
+    for candidate in (provider, provider.fork_for_turn()):
+        assert candidate.current_model_info() == model
+        assert provider_supports_image_inputs(candidate) is False
+        assert (
+            resolve_provider_compaction_budget(candidate).context_window_tokens == 4096
+        )
+
+
+def test_custom_provider_uses_replacement_backend_for_attribution() -> None:
+    class Plugin:
+        provider_name = "primary"
+
+        def start_turn(self) -> None:
+            self.provider_name = "fallback"
+
+        def complete(
+            self, messages: list[Message], tools: list[dict[str, object]]
+        ) -> Message:
+            return Message.assistant(self.provider_name)
+
+    provider = adapt_plugin_provider(Plugin(), name="plugin")
+    assert provider_identity(provider).name == "primary"
+    provider.start_turn()
+    assert provider.complete([], []).text_content() == "fallback"
+    assert provider_identity(provider).name == "fallback"
+
+
+def test_custom_provider_module_catalog_tracks_replaced_config() -> None:
+    class Plugin:
+        config = SimpleNamespace(model="vision")
+
+        def start_turn(self) -> None:
+            self.config = SimpleNamespace(model="text")
+
+        def complete(
+            self, messages: list[Message], tools: list[dict[str, object]]
+        ) -> Message:
+            return Message.assistant(self.config.model)
+
+    provider = adapt_plugin_provider(
+        Plugin(),
+        name="plugin",
+        load_catalog=lambda: [
+            ProviderModelInfo(
+                id=model,
+                display_name=model,
+                context_window_tokens=1000,
+                supports_image_inputs=model == "vision",
+            )
+            for model in ("vision", "text")
+        ],
+    )
+    assert isinstance(provider, ModelCatalogProvider)
+    provider.start_turn()
+    assert provider.current_model_id() == "text"
+    model_info = provider.current_model_info()
+    assert model_info is not None
+    assert model_info.supports_image_inputs is False
+
+    provider.set_model("vision")
+    assert provider.complete([], []).text_content() == "vision"
 
 
 def test_custom_provider_closes_invalid_factory_result(
@@ -200,15 +330,71 @@ def test_custom_provider_closes_invalid_factory_result(
     assert closed == [True]
 
 
+def test_custom_provider_native_catalog_defaults_reasoning_effort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = ProviderModelInfo(
+        id="demo-model",
+        display_name="Demo",
+        context_window_tokens=1000,
+        thinking_levels=("low", "high"),
+        default_thinking_level="high",
+    )
+
+    @dataclass
+    class Config:
+        model: str = "demo-model"
+        reasoning_effort: str | None = None
+
+    class NativeCatalogPlugin:
+        provider_name = "demo"
+
+        def __init__(self) -> None:
+            self.config = Config()
+
+        def complete(
+            self, messages: list[Message], tools: list[dict[str, object]]
+        ) -> Message:
+            return Message.assistant("done")
+
+        def list_models(self) -> list[ProviderModelInfo]:
+            return [model]
+
+        def current_model_id(self) -> str:
+            return self.config.model
+
+        def current_model_info(self) -> ProviderModelInfo:
+            return model
+
+        def set_model(
+            self, model_id: str, *, reasoning_effort: str | None = None
+        ) -> None:
+            self.config.model = model_id
+            self.config.reasoning_effort = reasoning_effort
+
+    native = NativeCatalogPlugin()
+    plugin = LoadedProviderPlugin("demo", tmp_path / "demo.py", lambda _ctx: native)
+    monkeypatch.setattr(
+        "yoke.ai.providers.plugins.load_global_provider_plugins",
+        lambda **_kwargs: [plugin],
+    )
+
+    provider = create_custom_provider("demo", home=tmp_path, env={})
+
+    assert provider is not None
+    assert native.config.reasoning_effort == "high"
+
+
 def test_custom_provider_cleanup_failure_does_not_mask_catalog_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     closed: list[bool] = []
 
-    class ProviderWithBrokenClose:
+    class ProviderWithBrokenClose(ProviderDefaults):
         def complete(self, messages: object, tools: object) -> None:
             del messages, tools
 
+        @override
         def close(self) -> None:
             closed.append(True)
             raise RuntimeError("cleanup failed")
@@ -285,12 +471,19 @@ def test_provider_status_reports_model_catalog_failure(
 def test_provider_status_reports_close_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    class ProviderWithBrokenClose:
-        config = SimpleNamespace(model="glm-5.3-flash", reasoning_effort="high")
-
+    class ProviderWithBrokenClose(ProviderDefaults):
         def complete(self, messages: object, tools: object) -> None:
             del messages, tools
 
+        @override
+        def current_model_id(self) -> str:
+            return "glm-5.3-flash"
+
+        @override
+        def current_reasoning_effort(self) -> str:
+            return "high"
+
+        @override
         def close(self) -> None:
             raise RuntimeError("close failed")
 

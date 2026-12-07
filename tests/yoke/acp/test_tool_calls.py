@@ -14,6 +14,11 @@ from yoke.acp.tools import ToolCallProjector
 from yoke.acp.tools.output import DISPLAY_BYTES, output_content
 
 
+def output_text(result: object) -> str:
+    content: dict[str, Any] = output_content(result)[0]
+    return content["content"]["text"]
+
+
 def project(
     name: str,
     arguments: Any,
@@ -30,7 +35,7 @@ def project(
             "tool_arguments": json.dumps(arguments),
         },
     )
-    end = tools.update(
+    end: dict[str, Any] = tools.update(
         start=False,
         data={
             "tool_call_id": "call",
@@ -188,7 +193,7 @@ def test_executed_arguments_override_pre_hook_display_metadata() -> None:
             "tool_arguments": '{"path":"/repo/before.py"}',
         },
     )
-    end = tools.update(
+    end: dict[str, Any] = tools.update(
         start=False,
         data={
             "tool_call_id": "call",
@@ -221,7 +226,7 @@ def test_partial_failed_completion_retains_start_identity() -> None:
             "tool_arguments": "{broken json",
         },
     )
-    end = tools.update(
+    end: dict[str, Any] = tools.update(
         start=False,
         data={
             "tool_call_id": "call",
@@ -274,7 +279,7 @@ def test_in_flight_metadata_is_isolated_and_released_on_completion() -> None:
     ],
 )
 def test_readable_output(result: Any, expected: str) -> None:
-    assert output_content(result)[0]["content"]["text"] == expected
+    assert output_text(result) == expected
 
 
 def test_process_results_distinguish_launch_from_exit() -> None:
@@ -296,7 +301,7 @@ def test_process_results_distinguish_launch_from_exit() -> None:
             }
         ]
     }
-    text = output_content(result)[0]["content"]["text"]
+    text = output_text(result)
     assert text == "Process 12 · failed · exit 1 · timed out\n\nfailure"
 
 
@@ -313,7 +318,7 @@ def test_large_unicode_output_keeps_both_ends_below_client_tail_limit() -> None:
 
 
 def test_long_lists_keep_the_last_entries_and_null_has_no_display() -> None:
-    text = output_content([f"file-{i}" for i in range(100)])[0]["content"]["text"]
+    text = output_text([f"file-{i}" for i in range(100)])
     assert text.startswith("file-0\n") and text.endswith("file-99")
     assert "[36 entries omitted]" in text
     assert output_content(None) == []

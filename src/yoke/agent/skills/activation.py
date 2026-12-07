@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import Sequence
 from dataclasses import dataclass
-import secrets
 
 from yoke.agent.skills.models import ActiveSkill
 from yoke.agent.skills.registry import SkillRegistry

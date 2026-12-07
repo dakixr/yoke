@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from threading import Lock
 from copy import copy
+from threading import Lock
+from typing import override
 
 from yoke.cli.interactive.common import PromptCliState
 from yoke.cli.interactive.renderer import PromptToolkitLiveRenderer
@@ -38,15 +39,18 @@ def make_turn_scoped_renderer_factory(
                 and self.turn_id not in abandoned_turn_ids
             )
 
+        @override
         def __enter__(self) -> PromptToolkitLiveRenderer:
             if self._active():
                 self.delegate.__enter__()
             return self
 
+        @override
         def __exit__(self, _exc_type: object, _exc: object, _tb: object) -> None:
             if self._active():
                 self.delegate.__exit__(_exc_type, _exc, _tb)
 
+        @override
         def handle_event(self, event: str, payload: dict[str, object]) -> None:
             if self._active():
                 turn_payload = dict(payload)

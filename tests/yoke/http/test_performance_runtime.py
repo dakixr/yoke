@@ -1,18 +1,15 @@
 from __future__ import annotations
 
-
-# ruff: noqa: ANN001,D100,D103,S101
 from pathlib import Path
 from types import SimpleNamespace
-
+from typing import ClassVar
 
 from tests.yoke.http.performance_helpers import TOKEN
 from yoke.agent.models import ConversationEntry, Message
-from yoke.session.repository.models import SessionRecord
-from yoke.session.repository.store import SessionStore
-
 from yoke.http.app import HttpAppSettings, create_app
 from yoke.http.runtime import factory as runtime_factory
+from yoke.session.repository.models import SessionRecord
+from yoke.session.repository.store import SessionStore
 
 
 def test_http_agent_factory_leaves_conversation_loading_to_runtime(
@@ -20,7 +17,7 @@ def test_http_agent_factory_leaves_conversation_loading_to_runtime(
     monkeypatch,
 ) -> None:
     class Agent:
-        active_skills = []
+        active_skills: ClassVar[list[object]] = []
 
         def load_conversation(self, **_kwargs) -> None:
             raise AssertionError("HTTP agent factory must not load session history")

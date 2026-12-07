@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import override
 
 import pytest
 
 from yoke.agent.loop import RuntimeAgent
 from yoke.agent.models import Message
 from yoke.agent.tools import ReadTool, ToolRegistrationContext, ToolRegistrationResult
+from yoke.ai.providers.base import ProviderDefaults
 
 
-class ClosingProvider:
+class ClosingProvider(ProviderDefaults):
     def __init__(self) -> None:
         self.closed = 0
         self.forks: list[ClosingProvider] = []
@@ -17,11 +19,13 @@ class ClosingProvider:
     def complete(self, messages, tools) -> Message:
         return Message.assistant("done")
 
+    @override
     def fork_for_turn(self) -> ClosingProvider:
         fork = ClosingProvider()
         self.forks.append(fork)
         return fork
 
+    @override
     def close(self) -> None:
         self.closed += 1
 

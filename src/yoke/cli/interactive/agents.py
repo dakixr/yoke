@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from yoke.cli.backend.daemon import DaemonSessionBackend
-
 import unicodedata
 
 from rich.table import Table
 from rich.text import Text
 
-from yoke.cli.interactive.process_commands import _safe_text
-from yoke.cli.interactive.process_commands import command_process_manager
+from yoke.cli.backend.daemon import DaemonSessionBackend
+from yoke.cli.interactive.process_commands import _safe_text, command_process_manager
 from yoke.cli.render import print_scrollback_notice
 from yoke.cli.render.base import Console
 

@@ -2,26 +2,23 @@
 
 from __future__ import annotations
 
-import tempfile
 import sys
+import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
-from os import PathLike
-from os import fspath
+from os import PathLike, fspath
 from pathlib import Path
 
-from PIL import Image
-from PIL import ImageGrab
+from PIL import Image, ImageGrab
 
-from yoke.agent.multimodal import IMAGE_EXTENSIONS
-from yoke.agent.multimodal import build_image_user_message
+from yoke.agent.models import Message
+from yoke.agent.multimodal import IMAGE_EXTENSIONS, build_image_user_message
 from yoke.agent.multimodal import (
     next_image_label_index as next_image_label_index,
 )
 from yoke.agent.multimodal import (
     resolve_image_path as resolve_image_path,
 )
-from yoke.agent.models import Message
 
 
 @dataclass(slots=True, frozen=True)
@@ -85,45 +82,46 @@ def paste_text_from_clipboard() -> str:
     return ""
 
 
-def _paste_text_from_windows_clipboard() -> str:
-    """Read Unicode text from the Windows clipboard."""
-    import ctypes
-    from ctypes import wintypes
+if sys.platform == "win32":
 
-    cf_unicode_text = 13
-    windll = getattr(ctypes, "windll")
-    user32 = windll.user32
-    kernel32 = windll.kernel32
-    user32.OpenClipboard.argtypes = [wintypes.HWND]
-    user32.OpenClipboard.restype = wintypes.BOOL
-    user32.CloseClipboard.argtypes = []
-    user32.CloseClipboard.restype = wintypes.BOOL
-    user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
-    user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
-    user32.GetClipboardData.argtypes = [wintypes.UINT]
-    user32.GetClipboardData.restype = wintypes.HANDLE
-    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
-    kernel32.GlobalLock.restype = wintypes.LPVOID
-    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
-    kernel32.GlobalUnlock.restype = wintypes.BOOL
+    def _paste_text_from_windows_clipboard() -> str:
+        """Read Unicode text from the Windows clipboard."""
+        import ctypes
+        from ctypes import wintypes
 
-    if not user32.OpenClipboard(None):
-        return ""
-    try:
-        if not user32.IsClipboardFormatAvailable(cf_unicode_text):
-            return ""
-        handle = user32.GetClipboardData(cf_unicode_text)
-        if not handle:
-            return ""
-        pointer = kernel32.GlobalLock(handle)
-        if not pointer:
+        cf_unicode_text = 13
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        user32.OpenClipboard.argtypes = [wintypes.HWND]
+        user32.OpenClipboard.restype = wintypes.BOOL
+        user32.CloseClipboard.argtypes = []
+        user32.CloseClipboard.restype = wintypes.BOOL
+        user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
+        user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+        user32.GetClipboardData.argtypes = [wintypes.UINT]
+        user32.GetClipboardData.restype = wintypes.HANDLE
+        kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+        kernel32.GlobalLock.restype = wintypes.LPVOID
+        kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+        kernel32.GlobalUnlock.restype = wintypes.BOOL
+
+        if not user32.OpenClipboard(None):
             return ""
         try:
-            return ctypes.wstring_at(pointer)
+            if not user32.IsClipboardFormatAvailable(cf_unicode_text):
+                return ""
+            handle = user32.GetClipboardData(cf_unicode_text)
+            if not handle:
+                return ""
+            pointer = kernel32.GlobalLock(handle)
+            if not pointer:
+                return ""
+            try:
+                return ctypes.wstring_at(pointer)
+            finally:
+                kernel32.GlobalUnlock(handle)
         finally:
-            kernel32.GlobalUnlock(handle)
-    finally:
-        user32.CloseClipboard()
+            user32.CloseClipboard()
 
 
 def format_attachment_lines(

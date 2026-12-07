@@ -5,10 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from typing import Literal
-from collections.abc import Callable
 
 from yoke.http.errors import session_busy
 from yoke.http.models.session import ActiveRuntimeInfo, RuntimeOperationInfo
@@ -111,7 +110,7 @@ class RuntimeStatus:
         ):
             try:
                 self.hold_queue("interrupt" if new.hold == "user" else new.hold)
-            except Exception:  # noqa: BLE001 - preserve terminal ownership on disk failure
+            except Exception:
                 LOGGER.exception("Failed to persist queue hold for %s", self.session_id)
         self._phase = new
         self._revision += 1
@@ -130,7 +129,7 @@ class RuntimeStatus:
             self.revision,
         )
         self.changed.set()
-        self.best_effort_publish_activity(self.active)
+        self.best_effort_publish_activity()
 
     def check_invariants(self) -> None:
         """Raise during state-check tests and report invariant failures in production."""
@@ -155,14 +154,13 @@ class RuntimeStatus:
             isinstance(self.phase, TurnActive)
             and self.active is execution
             and not execution.retired_event.is_set()
-        ):
-            if self.phase.activity != activity:
-                self.enter(TurnActive(execution, activity), cause="activity")
+        ) and self.phase.activity != activity:
+            self.enter(TurnActive(execution, activity), cause="activity")
 
     @contextmanager
     def retiring(
         self, execution: TurnExecution, reason: Literal["user", "steering", "shutdown"]
-    ) -> Iterator[None]:
+    ) -> Generator[None]:
         """Fence first and guarantee a published idle phase even if storage fails."""
         self.enter(Retiring(execution, reason), cause=reason)
         try:
@@ -184,7 +182,7 @@ class RuntimeStatus:
             self.settle_to_idle(hold=reason)
 
     @contextmanager
-    def operating(self, operation: SessionOperation) -> Iterator[None]:
+    def operating(self, operation: SessionOperation) -> Generator[None]:
         """Clear operation ownership on every failure, including cancellation."""
         try:
             yield
@@ -245,7 +243,7 @@ class RuntimeStatus:
             last_error=self.last_error,
         )
 
-    def publish_activity(self, execution: TurnExecution | None) -> None:
+    def publish_activity(self) -> None:
         self.events.live(
             "session.active.changed",
             self.snapshot().model_dump(
@@ -260,15 +258,15 @@ class RuntimeStatus:
             self.events.durable(
                 self.session_id, event_type, data, location=self.event_location
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             LOGGER.exception(
                 "Failed to journal %s for session %s.", event_type, self.session_id
             )
 
-    def best_effort_publish_activity(self, execution: TurnExecution | None) -> None:
+    def best_effort_publish_activity(self) -> None:
         try:
-            self.publish_activity(execution)
-        except Exception:  # noqa: BLE001
+            self.publish_activity()
+        except Exception:
             LOGGER.exception(
                 "Failed to publish terminal activity for session %s.", self.session_id
             )

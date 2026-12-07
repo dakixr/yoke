@@ -226,8 +226,7 @@ Both `command_exec` and `python_exec` wait up to 30 seconds for the process by
 default and then return it as still running. Use `process_read` to wait longer.
 Its wait defaults to 60 seconds and can be up to one hour. Use `process_input`
 to send input and `process_cancel` to stop the process tree. [Shared process tools](process-tools.md)
-documents cursors, paging and result fields, and the migration from the old
-`exec_command`, `exec_python`, `write_stdin` and `process_io` names.
+documents cursors, paging, and result fields.
 
 `python_exec` uses Yoke's own interpreter, or the active `VIRTUAL_ENV` or
 `CONDA_PREFIX` of the shell. Pass `python_executable` to use another interpreter

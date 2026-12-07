@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlparse
 
 from yoke.agent.image_data import local_image_to_data_url
@@ -16,6 +17,10 @@ from yoke.agent.models import (
     MessageLocalImageContentPart,
     MessageTextContentPart,
 )
+from yoke.ai.providers.plugin_adapter import PluginProvider
+
+if TYPE_CHECKING:
+    from yoke.ai.providers.base import Provider
 
 IMAGE_EXTENSIONS = {
     ".png",
@@ -100,7 +105,7 @@ def omit_image_inputs_for_text_model(
 
 
 def messages_for_provider_capabilities(
-    messages: Sequence[Message], provider: object
+    messages: Sequence[Message], provider: Provider
 ) -> list[Message]:
     """Adapt provider-bound messages to the active provider capabilities."""
     if provider_supports_image_inputs(provider) is False:
@@ -108,15 +113,14 @@ def messages_for_provider_capabilities(
     return [message.model_copy(deep=True) for message in messages]
 
 
-def provider_supports_image_inputs(provider: object) -> bool | None:
-    current_model_info = getattr(provider, "current_model_info", None)
-    if callable(current_model_info):
-        model_info = current_model_info()
-        model_support = getattr(model_info, "supports_image_inputs", None)
-        if isinstance(model_support, bool):
-            return model_support
-    provider_support = getattr(provider, "supports_image_inputs", None)
-    return provider_support if isinstance(provider_support, bool) else None
+def provider_supports_image_inputs(provider: Provider) -> bool | None:
+    """Return image-input support for the selected model, then the provider."""
+    if isinstance(provider, PluginProvider):
+        return provider.image_input_support()
+    model_info = provider.current_model_info()
+    if model_info is not None and model_info.supports_image_inputs is not None:
+        return model_info.supports_image_inputs
+    return provider.supports_image_inputs
 
 
 def _omit_image_inputs_from_message(message: Message) -> Message:
@@ -161,10 +165,7 @@ def resolve_image_path(raw: str, *, root: Path) -> Path:
         parsed = urlparse(candidate)
         candidate = unquote(parsed.path)
     path = Path(candidate)
-    if not path.is_absolute():
-        path = (root / path).resolve()
-    else:
-        path = path.resolve()
+    path = (root / path).resolve() if not path.is_absolute() else path.resolve()
     if not path.is_file():
         raise ValueError(f"Image file not found: {path}")
     if path.suffix.lower() not in IMAGE_EXTENSIONS:

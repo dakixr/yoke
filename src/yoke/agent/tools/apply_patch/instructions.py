@@ -1,7 +1,5 @@
 """Model instructions for the codex-style apply-patch protocol."""
 
-# ruff: noqa: E501
-
 APPLY_PATCH_INSTRUCTIONS = """## `apply_patch`
 
 Use the `apply_patch` tool to edit files.

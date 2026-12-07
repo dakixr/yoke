@@ -4,19 +4,17 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter
-from fastapi import Depends
-from fastapi import Query
-from fastapi import Request
+from fastapi import APIRouter, Depends, Query, Request
 
 from yoke.http.auth import require_auth
-from yoke.http.models.process import ProcessListResponse
-from yoke.http.models.process import ProcessOutputResponse
-from yoke.http.models.process import ProcessResponse
-from yoke.http.models.process import ProcessSignalRequest
-from yoke.http.models.process import ProcessStdinRequest
+from yoke.http.models.process import (
+    ProcessListResponse,
+    ProcessOutputResponse,
+    ProcessResponse,
+    ProcessSignalRequest,
+    ProcessStdinRequest,
+)
 from yoke.http.services.process_service import ProcessService
-
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
@@ -74,7 +72,7 @@ def write_process_stdin(
     process_id: str,
     body: ProcessStdinRequest,
 ) -> ProcessResponse:
-    return _service(request).write_stdin(process_id, body.text)
+    return _service(request).write_input(process_id, body.text)
 
 
 @router.post(

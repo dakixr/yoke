@@ -7,12 +7,14 @@ from pathlib import Path
 from uuid import uuid4
 
 from yoke.agent.models import Message
-from yoke.ai.providers.base import Provider
-from yoke.ai.providers.base import complete_with_cancel
-from yoke.ai.providers.usage_context import usage_metric_context
-from yoke.ai.providers.usage_attribution import resolve_usage_attribution
+from yoke.ai.providers.base import CompletionProvider, complete_with_cancel
+from yoke.ai.providers.usage_context import (
+    resolve_usage_attribution,
+    usage_metric_context,
+)
 from yoke.ai.sdk.agent import Agent as Agent
 from yoke.ai.sdk.batch import run_many as run_many
+from yoke.ai.sdk.messages import build_user_message_from_images, normalize_image_inputs
 from yoke.ai.sdk.observability import AgentObserver as AgentObserver
 from yoke.ai.sdk.observability import AgentTraceEvent as AgentTraceEvent
 from yoke.ai.sdk.observability import (
@@ -22,34 +24,32 @@ from yoke.ai.sdk.observability import ConsoleObserver as ConsoleObserver
 from yoke.ai.sdk.observability import JsonlObserver as JsonlObserver
 from yoke.ai.sdk.observability import LoggingObserver as LoggingObserver
 from yoke.ai.sdk.observability import TraceDetail as TraceDetail
+from yoke.ai.sdk.structured import (
+    append_structured_output_instructions,
+    parse_structured_output,
+    structured_output_instructions,
+    structured_output_retry_message,
+)
+from yoke.ai.sdk.types import AgentResult as AgentResult
 from yoke.ai.sdk.types import BatchItemResult as BatchItemResult
 from yoke.ai.sdk.types import BatchProgress as BatchProgress
 from yoke.ai.sdk.types import BatchResult as BatchResult
 from yoke.ai.sdk.types import BatchTask as BatchTask
 from yoke.ai.sdk.types import BatchUsage as BatchUsage
-from yoke.ai.sdk.types import AgentResult as AgentResult
-from yoke.ai.sdk.types import CompletionResult
-from yoke.ai.sdk.types import Context
-from yoke.ai.sdk.types import Image
+from yoke.ai.sdk.types import CompletionResult, Context, Image
 from yoke.ai.sdk.types import RunConfig as RunConfig
 from yoke.ai.sdk.types import Skill as Skill
 from yoke.ai.sdk.types import (
     StructuredOutputError as StructuredOutputError,
 )
-from yoke.ai.sdk.messages import build_user_message_from_images
-from yoke.ai.sdk.messages import normalize_image_inputs
-from yoke.ai.sdk.structured import append_structured_output_instructions
-from yoke.ai.sdk.structured import parse_structured_output
-from yoke.ai.sdk.structured import structured_output_retry_message
-from yoke.ai.sdk.structured import structured_output_instructions
 
 STRUCTURED_OUTPUT_MAX_ATTEMPTS = 3
 
 
-def complete[StructuredT](
+def complete[StructuredT](  # noqa: PLR0913 - public SDK entry point; callers pass these keywords directly
     prompt: str | None = None,
     *,
-    provider: Provider,
+    provider: CompletionProvider,
     context: Context | None = None,
     messages: list[Message] | None = None,
     sys_prompt: str | None = None,

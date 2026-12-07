@@ -1,16 +1,12 @@
 from __future__ import annotations
 
-# ruff: noqa: ANN401, D100, D101, D102, D103, S101
-
 from collections.abc import Callable, Iterator
-from typing import Any
-from typing import cast
+from typing import Any, cast
 
 import httpx
 import pytest
 
 from yoke.agent.tools.web import _web_search
-
 
 type ResponseHandler = Callable[[httpx.Request], httpx.Response]
 type MockHTTP = Callable[[ResponseHandler], None]

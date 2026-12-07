@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-# ruff: noqa: D100,D101,D102,D103,S101
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
@@ -11,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from yoke.agent.loop import RuntimeAgent
 from yoke.agent.models import Message
+from yoke.ai.providers.base import ProviderDefaults
 from yoke.http.app import HttpAppSettings, create_app
 from yoke.session import SessionRecord
 
@@ -36,7 +36,7 @@ def _create_session(client: TestClient, root: Path, session_id: str) -> None:
     assert renamed.status_code == 200
 
 
-class PromptProvider:
+class PromptProvider(ProviderDefaults):
     supports_image_inputs = True
 
     def __init__(self, prompt_started: Event) -> None:
@@ -97,7 +97,7 @@ def test_accepted_compaction_failure_is_waitable_and_drains_admitted_prompt(
         wait_started = Event()
         original_wait = runtime.wait
 
-        async def marked_wait(timeout_seconds: float | None = None):  # noqa: ANN202
+        async def marked_wait(timeout_seconds: float | None = None):
             wait_started.set()
             return await original_wait(timeout_seconds)
 

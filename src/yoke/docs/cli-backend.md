@@ -35,6 +35,8 @@ validates the daemon's response models at its own boundary and converts them to
 terminal values. `CommandContext.backend` carries the daemon client into slash
 commands. `CommandCallbacks` holds terminal capabilities only. `cli/runtime`
 keeps terminal selectors, output gating and pure tree-view helpers.
+When a table selector enables search, editing the query resets the selected
+row, and accepting the query keeps navigation on the filtered rows.
 
 ## Connection and events
 

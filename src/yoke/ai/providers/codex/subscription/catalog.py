@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-
 from yoke.ai.providers.base import (
     ProviderModelInfo,
 )
@@ -73,20 +70,21 @@ LEGACY_MODEL_CATALOG = (
         default_thinking_level="medium",
         supports_image_inputs=True,
     ),
-) + tuple(
-    ProviderModelInfo(
-        id=f"gpt-5.6-{name}",
-        display_name=f"GPT-5.6 {name.title()}",
-        context_window_tokens=400_000,
-        thinking_levels=("none", "low", "medium", "high", "xhigh", "max"),
-        default_thinking_level="medium",
-        supports_image_inputs=True,
-    )
-    for name in ("sol", "terra", "luna")
+    *(
+        ProviderModelInfo(
+            id=f"gpt-5.6-{name}",
+            display_name=f"GPT-5.6 {name.title()}",
+            context_window_tokens=400_000,
+            thinking_levels=("none", "low", "medium", "high", "xhigh", "max"),
+            default_thinking_level="medium",
+            supports_image_inputs=True,
+        )
+        for name in ("sol", "terra", "luna")
+    ),
 )
 
 
-def list_provider_models(context: Any) -> list[ProviderModelInfo]:
+def list_provider_models(context: object) -> list[ProviderModelInfo]:
     del context
     return [model.model_copy(deep=True) for model in MODEL_CATALOG]
 

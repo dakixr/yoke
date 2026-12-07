@@ -3,41 +3,36 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING
-from typing import cast
+from typing import TYPE_CHECKING, cast, override
 
 from prompt_toolkit.application.current import get_app
 from prompt_toolkit.completion import Completion
-from prompt_toolkit.filters import has_completions
-from prompt_toolkit.filters import is_done
-from prompt_toolkit.filters import to_filter
+from prompt_toolkit.data_structures import Point
+from prompt_toolkit.filters import has_completions, is_done, to_filter
 from prompt_toolkit.formatted_text import to_formatted_text
 from prompt_toolkit.formatted_text.base import StyleAndTextTuples
 from prompt_toolkit.formatted_text.utils import fragment_list_width
 from prompt_toolkit.key_binding import KeyBindings
-from prompt_toolkit.data_structures import Point
-from prompt_toolkit.layout.containers import ConditionalContainer
-from prompt_toolkit.layout.containers import Window
-from prompt_toolkit.layout.controls import UIContent
-from prompt_toolkit.layout.controls import UIControl
+from prompt_toolkit.layout.containers import ConditionalContainer, Window
+from prompt_toolkit.layout.controls import UIContent, UIControl
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.layout.margins import ScrollbarMargin
 from prompt_toolkit.layout.utils import explode_text_fragments
-from prompt_toolkit.mouse_events import MouseEvent
-from prompt_toolkit.mouse_events import MouseEventType
+from prompt_toolkit.mouse_events import MouseEvent, MouseEventType
 from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 
-from yoke.cli.render.theme import ACCENT
-from yoke.cli.render.theme import TOOLBAR_STYLE_ENTRIES
 from yoke.cli.interactive.completion.core import SkillMentionCompletion
+from yoke.cli.render.theme import ACCENT, TOOLBAR_STYLE_ENTRIES
 
 # prompt-toolkit UIControl override method names are intentionally public.
-# ruff: noqa: D102
 
 if TYPE_CHECKING:
+    from prompt_toolkit.buffer import Buffer, CompletionState
     from prompt_toolkit.filters import FilterOrBool
+    from prompt_toolkit.formatted_text import AnyFormattedText
     from prompt_toolkit.key_binding.key_processor import KeyPressEvent
+    from prompt_toolkit.layout.controls import GetLinePrefixCallable
 
 
 COMPLETION_MENU_STYLE = Style.from_dict(
@@ -87,6 +82,7 @@ class YokeCompletionsMenuControl(UIControl):
     COLUMN_GAP = 4
     MIN_META_WIDTH = 12
 
+    @override
     def preferred_width(self, max_available_width: int) -> int | None:
         complete_state = get_app().current_buffer.complete_state
         if complete_state is None:
@@ -98,12 +94,13 @@ class YokeCompletionsMenuControl(UIControl):
             max(self.MIN_WIDTH, self._preferred_row_width(complete_state)),
         )
 
+    @override
     def preferred_height(
         self,
         width: int,
         max_available_height: int,
         wrap_lines: bool,
-        get_line_prefix,
+        get_line_prefix: GetLinePrefixCallable | None,
     ) -> int | None:
         del width, max_available_height, wrap_lines, get_line_prefix
         complete_state = get_app().current_buffer.complete_state
@@ -111,6 +108,7 @@ class YokeCompletionsMenuControl(UIControl):
             return 0
         return len(complete_state.completions)
 
+    @override
     def create_content(self, width: int, height: int) -> UIContent:
         del height
         complete_state = get_app().current_buffer.complete_state
@@ -143,6 +141,7 @@ class YokeCompletionsMenuControl(UIControl):
             show_cursor=False,
         )
 
+    @override
     def mouse_handler(self, mouse_event: MouseEvent) -> object | None:
         buffer = get_app().current_buffer
         complete_state = buffer.complete_state
@@ -158,7 +157,7 @@ class YokeCompletionsMenuControl(UIControl):
             buffer.complete_previous(count=3, disable_wrap_around=True)
         return None
 
-    def _preferred_row_width(self, complete_state) -> int:
+    def _preferred_row_width(self, complete_state: CompletionState) -> int:
         completions = complete_state.completions
         command_width = max(
             self.MIN_WIDTH,
@@ -263,7 +262,7 @@ def register_completion_menu_key_bindings(key_bindings: KeyBindings) -> None:
         _move_cursor_across_lines(buffer, event.arg)
 
 
-def _move_cursor_across_lines(buffer, offset: int) -> None:
+def _move_cursor_across_lines(buffer: Buffer, offset: int) -> None:
     """Move horizontally through the whole buffer, including newlines."""
     buffer.cursor_position = max(
         0,
@@ -271,20 +270,20 @@ def _move_cursor_across_lines(buffer, offset: int) -> None:
     )
 
 
-def selected_completion(complete_state) -> object | None:
+def selected_completion(complete_state: CompletionState | None) -> Completion | None:
     """Return the selected completion, defaulting to the first menu row."""
     if complete_state is None:
         return None
-    current_completion = getattr(complete_state, "current_completion", None)
+    current_completion = complete_state.current_completion
     if current_completion is not None:
         return current_completion
-    completions = getattr(complete_state, "completions", ())
+    completions = complete_state.completions
     if completions:
         return completions[0]
     return None
 
 
-def apply_completion(buffer, completion: object) -> bool:
+def apply_completion(buffer: Buffer, completion: Completion) -> bool:
     """Apply one completion and return whether it was a skill mention."""
     if isinstance(completion, SkillMentionCompletion):
         suffix_length = 0
@@ -298,7 +297,7 @@ def apply_completion(buffer, completion: object) -> bool:
     return isinstance(completion, SkillMentionCompletion)
 
 
-def _move_completion_selection(buffer, count: int) -> bool:
+def _move_completion_selection(buffer: Buffer, count: int) -> bool:
     complete_state = buffer.complete_state
     if complete_state is None or not complete_state.completions:
         return False
@@ -312,13 +311,11 @@ def _move_completion_selection(buffer, count: int) -> bool:
 
 
 def _invalidate_event_app(event: KeyPressEvent) -> None:
-    app = getattr(event, "app", None)
-    if app is not None:
-        app.invalidate()
+    event.app.invalidate()
 
 
 def _trim_formatted_text(
-    formatted_text,
+    formatted_text: AnyFormattedText,
     max_width: int,
 ) -> tuple[StyleAndTextTuples, int]:
     fragments = to_formatted_text(formatted_text)

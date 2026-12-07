@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
-from collections.abc import Awaitable
-from collections.abc import Callable
-from typing import Any
-from typing import TypeVar
-from typing import cast
+import weakref
+from collections.abc import Awaitable, Callable
+from typing import Any, TypeVar, cast
 
 _ExecutorResultT = TypeVar("_ExecutorResultT")
+
+# Wrappers already installed, so a second call does not wrap them again.
+_SHUTDOWN_SAFE_WRAPPERS: weakref.WeakSet[Callable[..., object]] = weakref.WeakSet()
 
 
 def patch_prompt_toolkit_win32_executor_shutdown() -> None:
@@ -21,13 +23,13 @@ def patch_prompt_toolkit_win32_executor_shutdown() -> None:
     except ImportError:
         return
     original = win32.run_in_executor_with_context
-    if getattr(original, "_yoke_shutdown_safe", False):
+    if original in _SHUTDOWN_SAFE_WRAPPERS:
         return
 
     def run_in_executor_shutdown_safe(
         func: Callable[..., _ExecutorResultT],
         *args: object,
-        loop: Any | None = None,  # noqa: ANN401
+        loop: asyncio.AbstractEventLoop | None = None,
     ) -> Awaitable[_ExecutorResultT] | None:
         try:
             return original(func, *args, loop=loop)
@@ -36,7 +38,7 @@ def patch_prompt_toolkit_win32_executor_shutdown() -> None:
                 return None
             raise
 
-    cast(Any, run_in_executor_shutdown_safe)._yoke_shutdown_safe = True
+    _SHUTDOWN_SAFE_WRAPPERS.add(run_in_executor_shutdown_safe)
     win32.run_in_executor_with_context = cast(
         Any,
         run_in_executor_shutdown_safe,

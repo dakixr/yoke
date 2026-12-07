@@ -6,17 +6,19 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from yoke.ai.providers.base import Provider
-from yoke.ai.providers.base import provider_identity
-from yoke.ai.providers.base import ProviderModelInfo
-from yoke.ai.providers.builtin_registry import BUILTIN_PROVIDER_NAMES
-from yoke.ai.providers.builtin_registry import build_registered_provider
-from yoke.ai.providers.builtin_registry import list_registered_models
-from yoke.ai.providers.plugins import available_custom_provider_names
-from yoke.ai.providers.plugins import create_custom_provider
-from yoke.ai.providers.plugins import list_custom_provider_models
-from yoke.ai.providers.model_selection import compatible_reasoning_effort_for_model
+from yoke.ai.providers.base import Provider, ProviderModelInfo, provider_identity
+from yoke.ai.providers.builtin_registry import (
+    BUILTIN_PROVIDER_NAMES,
+    build_registered_provider,
+    list_registered_models,
+)
 from yoke.ai.providers.model_selection import UnknownModelError as UnknownModelError
+from yoke.ai.providers.model_selection import compatible_reasoning_effort_for_model
+from yoke.ai.providers.plugins import (
+    available_custom_provider_names,
+    create_custom_provider,
+    list_custom_provider_models,
+)
 from yoke.ai.providers.resolution_environment import (
     credential_issue as find_credential_issue,
 )
@@ -214,7 +216,7 @@ def provider_status(
             )
             or []
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - readiness reports model listing failures instead of raising
         return ProviderReadiness(
             provider_name=provider_ref.provider_name,
             ready=False,
@@ -243,7 +245,7 @@ def provider_status(
         provider = build_provider(
             provider_ref.qualified_name, env=resolved_env, home=resolved_home
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - readiness reports provider construction failures instead of raising
         return ProviderReadiness(
             provider_name=provider_ref.provider_name,
             ready=False,
@@ -256,21 +258,17 @@ def provider_status(
     current_reasoning_effort = (
         _current_reasoning_effort(provider) or provider_ref.reasoning_effort
     )
-    close = getattr(provider, "close", None)
-    if callable(close):
-        try:
-            close()
-        except Exception as exc:
-            return ProviderReadiness(
-                provider_name=provider_ref.provider_name,
-                ready=False,
-                reason=(
-                    f"Could not close provider `{provider_ref.provider_name}`: {exc}"
-                ),
-                model=current_model,
-                reasoning_effort=current_reasoning_effort,
-                models=models,
-            )
+    try:
+        provider.close()
+    except Exception as exc:  # noqa: BLE001 - readiness reports provider close failures instead of raising
+        return ProviderReadiness(
+            provider_name=provider_ref.provider_name,
+            ready=False,
+            reason=(f"Could not close provider `{provider_ref.provider_name}`: {exc}"),
+            model=current_model,
+            reasoning_effort=current_reasoning_effort,
+            models=models,
+        )
     return ProviderReadiness(
         provider_name=provider_ref.provider_name,
         ready=True,

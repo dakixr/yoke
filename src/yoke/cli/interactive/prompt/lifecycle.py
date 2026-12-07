@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
-import re
 from threading import Lock
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from yoke.cli.interactive.common import PromptCliState, session_busy
 from yoke.cli.interactive.completion.menu import COMPLETION_MENU_STYLE
@@ -17,6 +17,7 @@ from yoke.cli.interactive.prompt.scrollback import BatchedScrollback
 if TYPE_CHECKING:
     from prompt_toolkit import PromptSession
     from prompt_toolkit.application import Application
+    from prompt_toolkit.buffer import Buffer
     from prompt_toolkit.completion import Completer
     from prompt_toolkit.key_binding import KeyBindingsBase
 
@@ -108,7 +109,7 @@ class PersistentPromptLifecycle:
 
     def _configure_session(self) -> None:
         session = self._config.prompt_session
-        session.message = "› "
+        session.message = "\u203a "
         session.bottom_toolbar = self._config.bottom_toolbar
         session.key_bindings = self._config.key_bindings
         session.completer = self._config.completer
@@ -128,7 +129,7 @@ class PersistentPromptLifecycle:
         app.create_background_task(self._watch_shutdown())
         self._ensure_animation()
 
-    def _accept_submission(self, buffer: Any) -> bool:
+    def _accept_submission(self, buffer: Buffer) -> bool:
         queue = self._queue
         if queue is None:
             return True
@@ -154,7 +155,7 @@ class PersistentPromptLifecycle:
             self._submission_active = True
             try:
                 await self._process_submission(submission)
-            except Exception as exc:  # keep the editor alive after command failures
+            except Exception as exc:  # noqa: BLE001 - keep the editor alive after command failures; the error is shown in scrollback
                 self._config.scrollback.emit("error", str(exc))
             finally:
                 self._submission_active = False
@@ -164,7 +165,7 @@ class PersistentPromptLifecycle:
                 self._config.prompt_session.app.invalidate()
 
     async def _process_submission(self, submission: _Submission) -> None:
-        def callback():
+        def callback() -> None:
             return self._config.process_submission(submission.prompt, submission.action)
 
         if _requires_terminal_control(submission.prompt):
@@ -185,7 +186,7 @@ class PersistentPromptLifecycle:
         if future is not None:
             try:
                 future.result()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - shutdown reports a failed submission in scrollback instead of crashing
                 self._config.scrollback.emit("error", str(exc))
 
     def _wait_for_exit_persistence(self) -> None:
@@ -194,7 +195,7 @@ class PersistentPromptLifecycle:
             return
         try:
             future.result()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - a failed exit save is reported in scrollback; shutdown continues
             self._config.scrollback.emit("error", str(exc))
         else:
             self._exit_persisted = True
@@ -244,7 +245,7 @@ class PersistentPromptLifecycle:
                 continue
             try:
                 await self._persist_exit()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - a failed exit save is reported in scrollback; the app still exits
                 self._config.scrollback.emit("error", str(exc))
             app = self._config.prompt_session.app
             await self._config.scrollback.flush(app)

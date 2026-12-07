@@ -14,6 +14,7 @@ import time
 import urllib.parse
 import webbrowser
 from dataclasses import dataclass
+from typing import override
 
 import httpx
 
@@ -97,11 +98,12 @@ def wait_for_callback(expected_state: str) -> AuthorizationCallback | None:
     done = threading.Event()
 
     class CallbackHandler(http.server.BaseHTTPRequestHandler):
+        @override
         def log_message(self, format: str, *args: object) -> None:
             del format, args
             return
 
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             request = urllib.parse.urlparse(self.path)
             if request.path != route:
                 self.send_error(404)
@@ -167,7 +169,7 @@ def parse_authorization_input(
     if "#" in value and not value.startswith("http"):
         code, state = value.split("#", 1)
         callback = AuthorizationCallback(code=code.strip(), state=state.strip())
-    elif value.startswith("http://") or value.startswith("https://"):
+    elif value.startswith(("http://", "https://")):
         parsed = urllib.parse.urlparse(value)
         query = urllib.parse.parse_qs(parsed.query)
         callback = AuthorizationCallback(

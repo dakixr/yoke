@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-
+from typing import cast
 
 _PAGED_RESULT_KEYS = {
     "ok",
@@ -96,19 +96,13 @@ _TRUNCATION_KEYS = {
 }
 
 
-def project_command_result(result: dict[str, object]) -> str | None:
-    """Return lean JSON for one recognized managed-command result."""
-    if "cursor" in result:
-        return _project_paged_result(result)
-    if not set(result).issubset(_COMMAND_RESULT_KEYS):
-        return None
-    truncation = result.get("outputTruncationDetails")
+def _is_command_shape(result: dict[str, object], truncation: object) -> bool:
     if truncation is not None and (
         not isinstance(truncation, dict)
         or not set(truncation).issubset(_TRUNCATION_KEYS)
     ):
-        return None
-    if not any(
+        return False
+    return any(
         key in result
         for key in (
             "outputTruncationDetails",
@@ -118,7 +112,38 @@ def project_command_result(result: dict[str, object]) -> str | None:
             "session_id",
             "python_executable",
         )
+    )
+
+
+def _truncation_fields(
+    truncation: dict[str, object], original_tokens: object
+) -> dict[str, object]:
+    fields: dict[str, object] = {"truncated": True, "kept": "tail"}
+    truncated_by = truncation.get("truncatedBy")
+    if isinstance(truncated_by, str):
+        fields["truncated_by"] = truncated_by
+    for source, target in (
+        ("outputLines", "visible_lines"),
+        ("totalLines", "total_lines"),
     ):
+        value = truncation.get(source)
+        if isinstance(value, int) and not isinstance(value, bool):
+            fields[target] = value
+    if truncation.get("lastLinePartial") is True:
+        fields["first_visible_line_partial"] = True
+    if isinstance(original_tokens, int) and not isinstance(original_tokens, bool):
+        fields["original_token_count"] = original_tokens
+    return fields
+
+
+def project_command_result(result: dict[str, object]) -> str | None:
+    """Return lean JSON for one recognized managed-command result."""
+    if "cursor" in result:
+        return _project_paged_result(result)
+    if not set(result).issubset(_COMMAND_RESULT_KEYS):
+        return None
+    truncation = result.get("outputTruncationDetails")
+    if not _is_command_shape(result, truncation):
         return None
     ok = result.get("ok")
     if not isinstance(ok, bool):
@@ -149,23 +174,12 @@ def project_command_result(result: dict[str, object]) -> str | None:
         payload["error"] = error
 
     if isinstance(truncation, dict) and truncation.get("truncated") is True:
-        payload["truncated"] = True
-        payload["kept"] = "tail"
-        truncated_by = truncation.get("truncatedBy")
-        if isinstance(truncated_by, str):
-            payload["truncated_by"] = truncated_by
-        for source, target in (
-            ("outputLines", "visible_lines"),
-            ("totalLines", "total_lines"),
-        ):
-            value = truncation.get(source)
-            if isinstance(value, int) and not isinstance(value, bool):
-                payload[target] = value
-        if truncation.get("lastLinePartial") is True:
-            payload["first_visible_line_partial"] = True
-        original_tokens = result.get("original_token_count")
-        if isinstance(original_tokens, int) and not isinstance(original_tokens, bool):
-            payload["original_token_count"] = original_tokens
+        payload.update(
+            _truncation_fields(
+                cast(dict[str, object], truncation),
+                result.get("original_token_count"),
+            )
+        )
 
     python_executable = result.get("python_executable")
     if isinstance(python_executable, str) and python_executable:

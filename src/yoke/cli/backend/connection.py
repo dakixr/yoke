@@ -5,29 +5,60 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from collections.abc import Callable
-from collections.abc import Iterator
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Thread
-from typing import Any
+from typing import BinaryIO, Literal, TypedDict
 from uuid import uuid4
 
 import httpx
 
-from yoke.daemon.protocol import require_capabilities
-from yoke.daemon.client import DaemonIncompatible
-
-from yoke.cli.backend.events import EventSubscriptions, event_from_sse
+from yoke._json import is_json_dict, is_json_list, is_mapping
 from yoke.cli.backend.connection_state import (
     ConnectionPhase,
     ConnectionSnapshot,
     ConnectionState,
 )
+from yoke.cli.backend.events import EventSubscriptions, event_from_sse
 from yoke.cli.backend.session_view import SessionViewStore
-from yoke.daemon.client import DaemonHandle, connect_or_spawn, unix_client
+from yoke.daemon.client import (
+    DaemonHandle,
+    DaemonIncompatible,
+    connect_or_spawn,
+    unix_client,
+)
+from yoke.daemon.protocol import require_capabilities
 from yoke.daemon.transport import async_client
 from yoke.daemon.uds import ignore_cancelled_socket_wakeups
+from yoke.http.models.client_session import ClientMode
+
+type QueryParams = Mapping[str, str | int | float | bool | None]
+type UploadFiles = Mapping[str, tuple[str, bytes | BinaryIO, str]]
+
+
+class CliClientConfig(TypedDict):
+    """The terminal's private ``PUT session/{id}/client`` body."""
+
+    owner: str
+    kind: Literal["cli"]
+    mode: ClientMode
+    env: dict[str, str]
+    cwd: str
+
+
+def _object(value: object, what: str) -> dict[str, object]:
+    """Narrow one decoded daemon JSON value to an object."""
+    if not is_json_dict(value):
+        raise ValueError(f"Yoke daemon returned a non-object {what}.")
+    return value
+
+
+def _list(value: object, what: str) -> list[object]:
+    """Narrow one decoded daemon JSON value to an array."""
+    if not is_json_list(value):
+        raise ValueError(f"Yoke daemon returned a non-array {what}.")
+    return value
 
 
 class DaemonRequestError(ValueError):
@@ -103,7 +134,7 @@ class SessionConnection:
         asyncio.run_coroutine_threadsafe(change(), self._loop).result(timeout=15)
         self.start()
 
-    def client_config(self) -> dict[str, Any]:
+    def client_config(self) -> CliClientConfig:
         """Take a fresh private environment snapshot, including after restart."""
         return {
             "owner": self.owner,
@@ -119,46 +150,62 @@ class SessionConnection:
         route: str,
         *,
         _identity: ConnectionSnapshot | None = None,
-        **kwargs: Any,
-    ) -> dict[str, Any]:
+        params: QueryParams | None = None,
+        json: object = None,
+        files: UploadFiles | None = None,
+    ) -> dict[str, object]:
         """Perform one request. In particular, do not replay ambiguous writes."""
         identity = _identity or self.state.snapshot
         handle = self._handle
         try:
             with unix_client(handle.socket, timeout=310) as client:
-                response = client.request(method, route, **kwargs)
+                response = client.request(
+                    method, route, params=params, json=json, files=files
+                )
         except httpx.TransportError:
             if method != "GET" or self._worker is None:
                 raise
             self.state.wait_ready(identity.generation, epoch=identity.epoch)
             with unix_client(self._handle.socket, timeout=310) as client:
-                response = client.request(method, route, **kwargs)
+                response = client.request(
+                    method, route, params=params, json=json, files=files
+                )
         if response.is_error:
             raise DaemonRequestError(response)
-        return response.json()
+        return _object(response.json(), "response")
 
     def session_request(
-        self, method: str, suffix: str = "", **kwargs: Any
-    ) -> dict[str, Any]:
+        self,
+        method: str,
+        suffix: str = "",
+        *,
+        params: QueryParams | None = None,
+        json: object = None,
+        files: UploadFiles | None = None,
+    ) -> dict[str, object]:
         identity = self.state.snapshot
         return self.request(
             method,
             f"session/{identity.session_id}{suffix}",
             _identity=identity,
-            **kwargs,
+            params=params,
+            json=json,
+            files=files,
         )
 
     @contextmanager
-    def startup_lease(self) -> Iterator[None]:
+    def startup_lease(self) -> Generator[None]:
         """Cover configuration discovery before the session stream can open."""
-        with unix_client(self._handle.socket, timeout=310) as client:
-            with client.stream(
+        with (
+            unix_client(self._handle.socket, timeout=310) as client,
+            client.stream(
                 "GET", "daemon/lease", params={"client": self.owner}
-            ) as response:
-                response.raise_for_status()
-                lines = response.iter_lines()
-                next(lines)
-                yield
+            ) as response,
+        ):
+            response.raise_for_status()
+            lines = response.iter_lines()
+            next(lines)
+            yield
 
     def start(self, *, timeout: float = 10) -> None:
         """Attach and wait until the stream owns its lease and recovery is done."""
@@ -171,11 +218,11 @@ class SessionConnection:
             self._worker.start()
         try:
             self.state.wait_ready(timeout=timeout)
-        except TimeoutError:
+        except TimeoutError as exc:
             self.close()
             if self._incompatible is not None:
-                raise self._incompatible
-            raise TimeoutError("Could not attach to Yoke daemon events.")
+                raise self._incompatible from None
+            raise TimeoutError("Could not attach to Yoke daemon events.") from exc
 
     @property
     def session_id(self) -> str:
@@ -309,7 +356,7 @@ class SessionConnection:
                 if line.startswith("data:"):
                     data.append(line[5:].lstrip(" "))
                 elif not line and data:
-                    envelope = json.loads("\n".join(data))
+                    envelope = _object(json.loads("\n".join(data)), "event")
                     data.clear()
                     if envelope["type"] in {
                         "server.connected",
@@ -329,13 +376,13 @@ class SessionConnection:
                 params={"after": self.state.snapshot.seq, "limit": 200},
             )
             response.raise_for_status()
-            page = response.json()
-            for envelope in page["data"]:
-                self._publish(envelope)
-            if not page["hasMore"]:
+            page = _object(response.json(), "history page")
+            for envelope in _list(page.get("data"), "history"):
+                self._publish(_object(envelope, "event"))
+            if not page.get("hasMore"):
                 break
-        messages: list[dict[str, Any]] = []
-        cursor = None
+        messages: list[object] = []
+        cursor: str | None = None
         while True:
             params: dict[str, str | int] = {"order": "asc", "limit": 200}
             if cursor is not None:
@@ -344,28 +391,36 @@ class SessionConnection:
                 f"session/{self.session_id}/message", params=params
             )
             response.raise_for_status()
-            page = response.json()
-            messages.extend(page["data"])
-            cursor = page["cursor"].get("next")
-            if not cursor:
+            page = _object(response.json(), "message page")
+            messages.extend(_list(page.get("data"), "messages"))
+            next_cursor = _object(page.get("cursor"), "cursor").get("next")
+            if not isinstance(next_cursor, str) or not next_cursor:
                 break
+            cursor = next_cursor
         active_response = await http.get("session/active")
         active_response.raise_for_status()
-        active = active_response.json()["data"].get(self.session_id, {"state": "idle"})
+        runtimes = _object(
+            _object(active_response.json(), "active").get("data"), "active"
+        )
+        active = _object(runtimes.get(self.session_id, {"state": "idle"}), "runtime")
         inputs = await http.get(
             f"session/{self.session_id}/input", params={"live": "true"}
         )
         inputs.raise_for_status()
-        self.view_store.install_snapshot(inputs.json()["data"], active)
+        self.view_store.install_snapshot(
+            _object(_object(inputs.json(), "inputs").get("data"), "inputs"), active
+        )
         self._enter(ConnectionPhase.READY, "resynced")
         self.events.publish(
             "client.resynced", {"messages": messages, "seq": self.state.snapshot.seq}
         )
 
-    def _publish(self, envelope: dict[str, Any]) -> None:
+    def _publish(self, envelope: dict[str, object]) -> None:
         durable = envelope.get("durable")
-        if durable:
-            seq = int(durable["seq"])
+        if is_mapping(durable) and durable:
+            seq = durable.get("seq")
+            if not isinstance(seq, int):
+                raise ValueError("Yoke daemon sent a durable event without a seq.")
             if not self.state.advance(self.session_id, seq):
                 return
         event = event_from_sse(envelope)

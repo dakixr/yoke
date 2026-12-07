@@ -13,14 +13,15 @@ import importlib
 import os
 import pkgutil
 import secrets
-import sqlite3
 import socket
+import sqlite3
 import sys
 import time
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
 from types import FrameType
+from typing import override
 
 import uvicorn
 
@@ -192,10 +193,12 @@ class _DaemonServer(uvicorn.Server):
         self._close_streams = close_streams
         self._redact = redact
 
+    @override
     def run(self, sockets: list[socket.socket] | None = None) -> None:
         with sanitized_stdio(self._redact):
             super().run(sockets=sockets)
 
+    @override
     def handle_exit(self, sig: int, frame: FrameType | None) -> None:
         self._close_streams()
         super().handle_exit(sig, frame)
@@ -219,10 +222,10 @@ def _build_server(
             session_directory=session_directory,
             daemon=lifecycle,
             daemon_socket=str(socket_path) if sys.platform != "win32" else None,
+            daemon_port=port,
         )
     )
     app.state.pending_input_service.hold_stranded()
-    app.state.daemon_port = port
     config = uvicorn.Config(
         app,
         log_level="info" if verbose else "warning",

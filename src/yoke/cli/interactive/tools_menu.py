@@ -6,16 +6,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from yoke.cli.backend.daemon import DaemonSessionBackend
-from yoke.http.models.tool import ToolInfo
 from yoke.cli.render.base import Console
-from yoke.cli.runtime.selector.multiselect import (
-    select_table_items_interactive,
-)
 from yoke.cli.runtime.selector.ui import (
     SelectorTableColumns,
     select_list_item_interactive,
+    select_table_items_interactive,
 )
 from yoke.cli.tools.policy import PiConfig, ToolPolicy, update_config_file
+from yoke.http.models.tool import ToolInfo
 
 
 @dataclass(slots=True, frozen=True)

@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from yoke.agent.budget import current_context_fits_provider_budget
-from yoke.agent.budget import rebind_context_manager_budget
+from yoke.agent.budget import (
+    ProviderCompactionBudget,
+    current_context_fits_provider_budget,
+    rebind_context_manager_budget,
+)
 from yoke.agent.compaction import force_compact_agent
 from yoke.agent.loop.agent import RuntimeAgent
 from yoke.agent.models import AgentContext
-from yoke.ai.providers.base import ModelCatalogProvider
+from yoke.ai.providers.base import ModelCatalogProvider, Provider
 
 
 class ContextWindowTooSmallError(ValueError):
@@ -42,7 +45,7 @@ class PreparedContextTransition:
     """Rollback handle for a target-budget context preparation."""
 
     agent: RuntimeAgent
-    source_provider: object
+    source_provider: Provider
     source_context: AgentContext
 
     def rollback(self) -> None:
@@ -55,12 +58,12 @@ class PreparedContextTransition:
 
 
 def prepare_context_for_provider(
-    agent: object,
+    agent: RuntimeAgent,
     *,
-    target_provider: object,
+    target_provider: Provider,
 ) -> PreparedContextTransition | None:
     """Prepare a reduced provider epoch for a smaller target transactionally."""
-    if not isinstance(agent, RuntimeAgent) or not agent.has_state:
+    if not agent.has_state:
         return None
     if _target_context_is_not_smaller(agent.provider, target_provider):
         return None
@@ -104,27 +107,28 @@ def prepare_context_for_provider(
     return transition
 
 
-def _context_fit(agent: RuntimeAgent, provider: object):  # noqa: ANN202
+def _context_fit(
+    agent: RuntimeAgent, provider: Provider
+) -> tuple[bool, ProviderCompactionBudget, int]:
     if not agent.has_state:
         raise ValueError("Runtime context is unavailable for model transition.")
     context = agent.context_for_messages(agent.messages)
     provider_messages = agent.context_manager.messages_for_provider(context)
     return current_context_fits_provider_budget(
-        agent.context_manager,
         provider_messages,
         provider=provider,
     )
 
 
 def _target_context_is_not_smaller(
-    source_provider: object, target_provider: object
+    source_provider: Provider, target_provider: Provider
 ) -> bool:
     source = _context_window(source_provider)
     target = _context_window(target_provider)
     return source is not None and target is not None and target >= source
 
 
-def _context_window(provider: object) -> int | None:
+def _context_window(provider: Provider) -> int | None:
     if not isinstance(provider, ModelCatalogProvider):
         return None
     model_info = provider.current_model_info()

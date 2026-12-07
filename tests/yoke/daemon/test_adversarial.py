@@ -6,6 +6,7 @@ import asyncio
 import os
 import time
 
+from yoke.daemon.app_state import DaemonAppState
 from yoke.daemon.lifecycle import DaemonLifecycle
 
 
@@ -67,7 +68,11 @@ def test_nonforced_stop_rechecks_admissions_before_exiting():
         request = Request(
             {
                 "type": "http",
-                "app": SimpleNamespace(state=SimpleNamespace(daemon=lifecycle)),
+                "app": SimpleNamespace(
+                    state=SimpleNamespace(
+                        yoke_daemon=DaemonAppState(lifecycle=lifecycle)
+                    )
+                ),
             }
         )
         await daemon_stop(request)

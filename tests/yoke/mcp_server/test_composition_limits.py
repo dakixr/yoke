@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -46,7 +47,7 @@ def test_batch_deadline_cancels_children_and_preserves_ids(
                 ],
             }
         )
-        result = await asyncio.wait_for(
+        result: dict[str, Any] = await asyncio.wait_for(
             service.adapter.execution.batch(request), timeout=5
         )
         assert [r["id"] for r in result["items"]] == ["0", "1", "2"]

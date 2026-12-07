@@ -1,31 +1,24 @@
-# ruff: noqa: D100, D101, D102, D103, S101
-
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
-from pathlib import Path
 import threading
 import time
-from typing import ClassVar
-from typing import cast
+from collections.abc import Callable
+from pathlib import Path
+from typing import ClassVar, cast, override
 
-from pydantic import BaseModel
 import pytest
+from pydantic import BaseModel
 
-from yoke.agent.models import Message
-from yoke.agent.models import TokenUsage
-from yoke.ai import Agent
-from yoke.ai import BatchProgress
-from yoke.ai import BatchTask
-from yoke.ai import RunConfig
-from yoke.ai import run_many
-from yoke.ai.providers.base import ProviderCancelledError
+from yoke.agent.models import Message, TokenUsage
+from yoke.ai import Agent, BatchProgress, BatchTask, RunConfig, run_many
+from yoke.ai.providers.base import ProviderCancelledError, ProviderDefaults
+from yoke.ai.providers.plugin_adapter import PluginProvider
 
 
-class ConcurrentProvider:
-    supports_image_inputs: ClassVar[bool] = False
-    max_images_per_message: ClassVar[int | None] = None
+class ConcurrentProvider(ProviderDefaults):
+    supports_image_inputs = False
+    max_images_per_message = None
     lock: ClassVar[threading.Lock] = threading.Lock()
     active: ClassVar[int] = 0
     maximum_active: ClassVar[int] = 0
@@ -77,13 +70,14 @@ class ConcurrentProvider:
             with self.lock:
                 type(self).active -= 1
 
+    @override
     def close(self) -> None:
         type(self).closed += 1
 
 
-class CancellableProvider:
-    supports_image_inputs: ClassVar[bool] = False
-    max_images_per_message: ClassVar[int | None] = None
+class CancellableProvider(ProviderDefaults):
+    supports_image_inputs = False
+    max_images_per_message = None
     entered = threading.Event()
     stopped = threading.Event()
     closed = threading.Event()
@@ -107,13 +101,14 @@ class CancellableProvider:
         self.stopped.set()
         raise ProviderCancelledError()
 
+    @override
     def close(self) -> None:
         self.closed.set()
 
 
-class BlockingProvider:
-    supports_image_inputs: ClassVar[bool] = False
-    max_images_per_message: ClassVar[int | None] = None
+class BlockingProvider(ProviderDefaults):
+    supports_image_inputs = False
+    max_images_per_message = None
 
     def __init__(self, *, release_after: float | None = None) -> None:
         self.release_after = release_after
@@ -131,6 +126,7 @@ class BlockingProvider:
             time.sleep(self.release_after)
         return Message.assistant("late")
 
+    @override
     def close(self) -> None:
         pass
 
@@ -140,6 +136,7 @@ class SequencedProvider(ConcurrentProvider):
         super().__init__(outputs[0])
         self.outputs = iter(outputs)
 
+    @override
     def complete(
         self, messages: list[Message], tools: list[dict[str, object]]
     ) -> Message:
@@ -248,6 +245,7 @@ def test_structured_retry_instruction_is_scoped(tmp_path: Path) -> None:
     requests: list[list[Message]] = []
 
     class RecordingProvider(SequencedProvider):
+        @override
         def complete(self, messages, tools):
             requests.append(list(messages))
             return super().complete(messages, tools)
@@ -409,6 +407,51 @@ def test_fork_does_not_duplicate_shared_provider_ownership(
     assert ConcurrentProvider.closed == 0
     agent.close()
     assert ConcurrentProvider.closed == 1
+
+
+def test_sdk_agents_keep_a_shared_plugin_backend_open(tmp_path: Path) -> None:
+    ConcurrentProvider.reset()
+    backend = ConcurrentProvider("done")
+    first = Agent(
+        provider=PluginProvider(backend, name="shared"), config=config(tmp_path)
+    )
+    second = Agent(
+        provider=PluginProvider(backend, name="shared"), config=config(tmp_path)
+    )
+    try:
+        first.close()
+        assert ConcurrentProvider.closed == 0
+        assert second.prompt("hello").output == "done"
+    finally:
+        first.close()
+        second.close()
+    assert ConcurrentProvider.closed == 1
+
+
+def test_fork_preserves_resolved_root_after_chdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = tmp_path / "original" / "project"
+    original.mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(original.parent)
+    agent = Agent(
+        provider=ConcurrentProvider("done"),
+        config=RunConfig(
+            root="project", tools=["file.read"], include_agents_file=False
+        ),
+    )
+    try:
+        monkeypatch.chdir(elsewhere)
+        forked = agent.fork()
+        try:
+            assert forked.root == original.resolve()
+            assert forked.prompt("hello").output == "done"
+        finally:
+            forked.close()
+    finally:
+        agent.close()
 
 
 def test_original_close_keeps_shared_provider_alive_for_fork(
@@ -748,6 +791,7 @@ def test_factory_cleanup_failure_does_not_mask_cancellation(
     tmp_path: Path,
 ) -> None:
     class CleanupFailingAgent(Agent):
+        @override
         async def aclose(self) -> None:
             await super().aclose()
             raise RuntimeError("cleanup failed")
@@ -876,18 +920,28 @@ def test_run_many_duplicate_agent_does_not_close_active_owner(
     asyncio.run(scenario())
 
 
-def test_run_many_rejects_shared_provider_identity(tmp_path: Path) -> None:
+@pytest.mark.parametrize("wrap_plugin", [False, True])
+def test_run_many_rejects_shared_provider_identity(
+    tmp_path: Path, wrap_plugin: bool
+) -> None:
     async def scenario() -> None:
         ConcurrentProvider.reset()
         provider = ConcurrentProvider("done", delay=0.05)
+
+        def make_agent(_task: BatchTask) -> Agent:
+            return Agent(
+                provider=PluginProvider(provider, name="shared")
+                if wrap_plugin
+                else provider,
+                config=config(tmp_path),
+            )
+
         result = await run_many(
             [
                 BatchTask(id="one", prompt="one"),
                 BatchTask(id="two", prompt="two"),
             ],
-            agent_factory=lambda task: Agent(
-                provider=provider, config=config(tmp_path)
-            ),
+            agent_factory=make_agent,
             max_concurrency=2,
         )
         assert sorted(item.status for item in result.items) == [

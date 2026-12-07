@@ -5,12 +5,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from yoke.agent.compaction.render import USER_MESSAGE_TRUNCATION_SUFFIX
-from yoke.agent.state import active_branch_entries
-from yoke.agent.models import AgentContext
-from yoke.agent.models import ConversationEntry
-from yoke.agent.models import MemorySnapshot
-from yoke.agent.models import Message
+from yoke.agent.models import AgentContext, ConversationEntry, MemorySnapshot, Message
 from yoke.agent.session_tree import InvalidCheckpointError
+from yoke.agent.state import active_branch_entries
 
 
 def compacted_runtime_messages(

@@ -34,8 +34,7 @@ class ZAIMessageRecovery:
         for message in prepared:
             if message.role == "assistant" and message.content is None:
                 message.content = ""
-        prepared = self._drop_empty_assistant_messages(prepared)
-        return prepared
+        return self._drop_empty_assistant_messages(prepared)
 
     def message_to_api_dict(self, message: Message) -> dict[str, object]:
         payload = serialize_message_for_openai(message)
@@ -138,11 +137,11 @@ class ZAIMessageRecovery:
         ]
         if calls:
             parts.append(f"[Assistant tool calls] {'; '.join(calls)}")
-        for tool_message in tool_results:
-            if tool_content := message_text(tool_message):
-                parts.append(
-                    f"[Tool result] {self._truncate_text(tool_content, limit=1_200)}"
-                )
+        parts.extend(
+            f"[Tool result] {self._truncate_text(tool_content, limit=1_200)}"
+            for tool_message in tool_results
+            if (tool_content := message_text(tool_message))
+        )
         return "\n".join(parts).strip()
 
     def _coalesce_text_messages(self, messages: list[Message]) -> list[Message]:

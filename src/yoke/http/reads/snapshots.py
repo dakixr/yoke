@@ -46,7 +46,7 @@ class SessionSnapshots:
     def __init__(self, store: SessionStore) -> None:
         self.store = store
 
-    def is_current(self, session_id: str) -> bool:
+    def is_current(self, _session_id: str) -> bool:
         """There is no retained snapshot."""
         return False
 

@@ -12,10 +12,12 @@ from rich.console import Console
 from yoke import __version__
 from yoke.cli.interactive.common import PromptCliState
 from yoke.cli.interactive.prompt.rendering import initialize_prompt_toolkit_session
-from yoke.cli.render import build_console
-from yoke.cli.render import format_user_prompt_block
-from yoke.cli.render import print_scrollback_user
-from yoke.cli.render import print_user_prompt
+from yoke.cli.render import (
+    build_console,
+    format_user_prompt_block,
+    print_scrollback_user,
+    print_user_prompt,
+)
 
 
 def test_interactive_startup_prints_only_version_banner() -> None:

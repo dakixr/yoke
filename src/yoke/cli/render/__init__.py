@@ -39,10 +39,10 @@ from yoke.cli.render.base import (
     print_agent_output as print_agent_output,
 )
 from yoke.cli.render.base import print_error as print_error
+from yoke.cli.render.base import print_user_prompt as print_user_prompt
 from yoke.cli.render.base import (
     print_version_banner as print_version_banner,
 )
-from yoke.cli.render.base import print_user_prompt as print_user_prompt
 from yoke.cli.render.base import truncate_cli_text as truncate_cli_text
 from yoke.cli.render.scrollback import (
     print_scrollback_agent as print_scrollback_agent,

@@ -1,13 +1,13 @@
 """A populated v5 fixture upgrades only through the backed-up owner path."""
 
-import json
 import hashlib
+import json
 import sqlite3
 
 import pytest
 
-from yoke.storage.database import Database, DatabaseError, migrations, schema_version
 from yoke.session.admissions import AdmissionRecord
+from yoke.storage.database import Database, DatabaseError, migrations, schema_version
 
 
 @pytest.fixture
@@ -32,24 +32,29 @@ def v5_database(tmp_path):
             "INSERT INTO session_queues(session_id,queue_rev) VALUES ('s',7)"
         )
         for input_id, state, settled, outcome, position, paused in rows:
-            admission = dict(
-                id=input_id,
-                session_id="s",
-                prompt=input_id,
-                delivery="queue",
-                fingerprint="f",
-                time_created="then",
-                admitted_seq=1,
-                promoted_seq=3 if state == "promoted" else None,
-                state=state,
-                settled=settled,
-                outcome=outcome,
-                settled_at="now" if settled else None,
-                queue_position=position,
-            )
+            admission = {
+                "id": input_id,
+                "session_id": "s",
+                "prompt": input_id,
+                "delivery": "queue",
+                "fingerprint": "f",
+                "time_created": "then",
+                "admitted_seq": 1,
+                "promoted_seq": 3 if state == "promoted" else None,
+                "state": state,
+                "settled": settled,
+                "outcome": outcome,
+                "settled_at": "now" if settled else None,
+                "queue_position": position,
+            }
             pending = (
                 json.dumps(
-                    dict(id=input_id, prompt=input_id, created_at="then", paused=paused)
+                    {
+                        "id": input_id,
+                        "prompt": input_id,
+                        "created_at": "then",
+                        "paused": paused,
+                    }
                 )
                 if position is not None
                 else None
@@ -70,25 +75,30 @@ def v5_database(tmp_path):
             "INSERT INTO inputs(session_id,id,position,prompt,pending) VALUES ('s','native',2,'native',?)",
             (
                 json.dumps(
-                    dict(id="native", prompt="native", created_at="then", kind="queued")
+                    {
+                        "id": "native",
+                        "prompt": "native",
+                        "created_at": "then",
+                        "kind": "queued",
+                    }
                 ),
             ),
         )
-        blocked = dict(
-            session_id="s",
-            delivery="queue",
-            fingerprint="fixture",
-            time_created="then",
-            admitted_seq=1,
-            id="workspace",
-            prompt="workspace",
-            state="promoted",
-            settled=False,
-            outcome=None,
-            settled_at=None,
-            workspace_blocked=True,
-            queue_position=1,
-        )
+        blocked = {
+            "session_id": "s",
+            "delivery": "queue",
+            "fingerprint": "fixture",
+            "time_created": "then",
+            "admitted_seq": 1,
+            "id": "workspace",
+            "prompt": "workspace",
+            "state": "promoted",
+            "settled": False,
+            "outcome": None,
+            "settled_at": None,
+            "workspace_blocked": True,
+            "queue_position": 1,
+        }
         connection.execute(
             "INSERT INTO inputs(session_id,id,state,prompt,admission) VALUES ('s','workspace','promoted','workspace',?)",
             (json.dumps(blocked),),

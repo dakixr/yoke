@@ -11,10 +11,10 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from yoke.mcp_server.commands import MCPExecCommandTool
 from yoke.mcp_server.config import MCPServerConfig
 from yoke.mcp_server.diagnostics import MCPLogFormatter, configure_logging
 from yoke.mcp_server.server import create_service
+from yoke.mcp_server.tools import MCPExecCommandTool
 
 from .helpers import memory_client, structured
 

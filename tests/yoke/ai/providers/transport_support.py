@@ -1,6 +1,5 @@
 """Deterministic provider construction and HTTP responses for transport tests."""
 
-# ruff: noqa: S101
 from __future__ import annotations
 
 import json

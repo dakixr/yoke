@@ -3,36 +3,196 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import suppress
-from collections.abc import Awaitable
-from collections.abc import Callable
-from collections.abc import Iterable
-from collections.abc import Sequence
 import inspect
 import time
-from typing import cast
+from collections.abc import Awaitable, Callable, Iterable, Sequence
+from contextlib import suppress
+from dataclasses import dataclass, field
 from uuid import uuid4
 
 from yoke.agent.models import Message
 from yoke.agent_runs.context import batch_attempt
+from yoke.ai.providers.usage_context import usage_metric_context
 from yoke.ai.sdk.agent import Agent
 from yoke.ai.sdk.async_support import drain_worker
-from yoke.ai.sdk.batch_safety import close_attempt_agent
-from yoke.ai.sdk.batch_safety import emit_batch_error
-from yoke.ai.sdk.batch_safety import prepare_retry
-from yoke.ai.sdk.batch_safety import register_agent
-from yoke.ai.sdk.batch_safety import RetryPredicate
-from yoke.ai.sdk.observability import AgentObserver
-from yoke.ai.sdk.observability import BoundObserver
-from yoke.ai.sdk.types import BatchItemResult
-from yoke.ai.sdk.types import BatchProgress
-from yoke.ai.sdk.types import BatchResult
-from yoke.ai.sdk.types import BatchTask
-from yoke.ai.sdk.types import BatchUsage
-from yoke.ai.providers.usage_context import usage_metric_context
+from yoke.ai.sdk.batch_safety import (
+    RetryPredicate,
+    close_attempt_agent,
+    emit_batch_error,
+    prepare_retry,
+    register_agent,
+)
+from yoke.ai.sdk.observability import AgentObserver, BoundObserver
+from yoke.ai.sdk.types import (
+    AgentResult,
+    BatchItemResult,
+    BatchProgress,
+    BatchResult,
+    BatchTask,
+    BatchUsage,
+)
 
 type AgentFactory = Callable[[BatchTask], Agent | Awaitable[Agent]]
 type ProgressCallback = Callable[[BatchProgress], Awaitable[None] | None]
+
+
+@dataclass(slots=True)
+class _AttemptOutcome[StructuredT]:
+    result: AgentResult[StructuredT] | None = None
+    error: Exception | None = None
+    stage: str = "factory"
+    usage: BatchUsage = field(default_factory=BatchUsage)
+
+
+@dataclass(slots=True)
+class _BatchRunner[StructuredT]:
+    agent_factory: AgentFactory
+    output_type: type[StructuredT] | None
+    timeout: float | None
+    max_attempts: int
+    retry_delay: float
+    should_retry: RetryPredicate | None
+    observer: AgentObserver | None
+    used_agents: set[Agent] = field(default_factory=set)
+    used_providers: dict[int, object] = field(default_factory=dict)
+    used_agents_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    async def run_task(self, task: BatchTask) -> BatchItemResult[StructuredT]:
+        started = time.monotonic()
+        last_error: BaseException | None = None
+        usage = BatchUsage()
+        attempts = 0
+        for attempt in range(1, self.max_attempts + 1):
+            attempts = attempt
+            bound_observer = (
+                BoundObserver(self.observer, task.id, attempt)
+                if self.observer is not None
+                else None
+            )
+            outcome = await self._run_attempt(task, attempt, bound_observer)
+            usage = _sum_batch_usage((usage, outcome.usage))
+            if outcome.result is not None:
+                return BatchItemResult(
+                    task=task,
+                    status="completed",
+                    attempts=attempt,
+                    duration_seconds=time.monotonic() - started,
+                    result=outcome.result,
+                    usage=usage,
+                )
+            last_error = outcome.error
+            if outcome.error is None:
+                break
+            emit_batch_error(bound_observer, outcome.error, stage=outcome.stage)
+            if attempt == self.max_attempts:
+                break
+            retry, last_error = await prepare_retry(
+                outcome.error,
+                should_retry=self.should_retry,
+                retry_delay=self.retry_delay,
+                observer=bound_observer,
+            )
+            if not retry:
+                break
+        if last_error is None:
+            last_error = RuntimeError("Batch task did not produce a result")
+        status = "timed_out" if isinstance(last_error, TimeoutError) else "error"
+        return BatchItemResult(
+            task=task,
+            status=status,
+            attempts=attempts,
+            duration_seconds=time.monotonic() - started,
+            error=last_error,
+            usage=usage,
+        )
+
+    async def _run_attempt(
+        self,
+        task: BatchTask,
+        attempt: int,
+        bound_observer: BoundObserver | None,
+    ) -> _AttemptOutcome[StructuredT]:
+        outcome: _AttemptOutcome[StructuredT] = _AttemptOutcome()
+        agent: Agent | None = None
+        baseline_usage = BatchUsage()
+        close_candidate = False
+        registered = False
+        try:
+            agent = await self._create_agent(task)
+            close_candidate = True
+            outcome.stage = "registration"
+            registration_error = await register_agent(
+                agent, self.used_agents, self.used_providers, self.used_agents_lock
+            )
+            if registration_error is not None:
+                close_candidate = registration_error.close_candidate
+                raise registration_error
+            registered = True
+            baseline_usage = _usage_from_messages(agent.messages)
+            outcome.stage = "prompt"
+            outcome.result = await self._prompt_agent(
+                agent, task, attempt, bound_observer
+            )
+            outcome.usage = _subtract_usage(
+                _usage_from_messages(outcome.result.messages), baseline_usage
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a task failure is recorded on its outcome while other tasks continue
+            outcome.error = exc
+            if agent is not None and registered:
+                outcome.usage = _subtract_usage(
+                    _usage_from_messages(agent.messages), baseline_usage
+                )
+        finally:
+            close_error = await close_attempt_agent(agent, close_candidate)
+            self._apply_cleanup_error(outcome, close_error, bound_observer)
+        return outcome
+
+    async def _create_agent(self, task: BatchTask) -> Agent:
+        created = await _call_factory(self.agent_factory, task)
+        candidate = await created if inspect.isawaitable(created) else created
+        if not isinstance(candidate, Agent):
+            raise TypeError("agent_factory must return an Agent")
+        return candidate
+
+    async def _prompt_agent(
+        self,
+        agent: Agent,
+        task: BatchTask,
+        attempt: int,
+        bound_observer: BoundObserver | None,
+    ) -> AgentResult[StructuredT]:
+        run_id = uuid4().hex
+        with (
+            batch_attempt(task.id, attempt, run_id),
+            usage_metric_context(
+                surface="sdk", sdk_operation="run_many", sdk_run_id=run_id
+            ),
+        ):
+            return await agent.prompt_async(
+                task.prompt,
+                images=task.images,
+                image_urls=task.image_urls,
+                output_type=self.output_type,
+                observer=bound_observer,
+                timeout=self.timeout,
+            )
+
+    @staticmethod
+    def _apply_cleanup_error(
+        outcome: _AttemptOutcome[StructuredT],
+        close_error: Exception | None,
+        bound_observer: BoundObserver | None,
+    ) -> None:
+        if close_error is None:
+            return
+        if outcome.error is not None:
+            emit_batch_error(bound_observer, close_error, stage="cleanup")
+        else:
+            outcome.error = close_error
+            outcome.stage = "cleanup"
+            outcome.result = None
 
 
 async def run_many[StructuredT](
@@ -63,28 +223,22 @@ async def run_many[StructuredT](
     started = time.monotonic()
     semaphore = asyncio.Semaphore(max_concurrency)
     progress_lock = asyncio.Lock()
-    used_agents: set[Agent] = set()
-    used_providers: dict[int, object] = {}
-    used_agents_lock = asyncio.Lock()
     progress_errors: list[Exception] = []
     completed = 0
+    runner: _BatchRunner[StructuredT] = _BatchRunner(
+        agent_factory=agent_factory,
+        output_type=output_type,
+        timeout=timeout,
+        max_attempts=max_attempts,
+        retry_delay=retry_delay,
+        should_retry=should_retry,
+        observer=observer,
+    )
 
     async def run_index(index: int, task: BatchTask) -> BatchItemResult[StructuredT]:
         nonlocal completed
         async with semaphore:
-            item = await _run_task(
-                task,
-                agent_factory=agent_factory,
-                output_type=output_type,
-                timeout=timeout,
-                max_attempts=max_attempts,
-                retry_delay=retry_delay,
-                should_retry=should_retry,
-                observer=observer,
-                used_agents=used_agents,
-                used_providers=used_providers,
-                used_agents_lock=used_agents_lock,
-            )
+            item = await runner.run_task(task)
         async with progress_lock:
             completed += 1
             progress = BatchProgress(
@@ -98,7 +252,7 @@ async def run_many[StructuredT](
             )
             try:
                 await _emit_progress(on_progress, progress)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - progress observer failures are collected and must not stop the batch
                 progress_errors.append(exc)
         return item
 
@@ -117,144 +271,6 @@ async def run_many[StructuredT](
         usage=_sum_batch_usage(item.usage for item in items),
         duration_seconds=time.monotonic() - started,
         progress_errors=progress_errors,
-    )
-
-
-async def _run_task[StructuredT](
-    task: BatchTask,
-    *,
-    agent_factory: AgentFactory,
-    output_type: type[StructuredT] | None,
-    timeout: float | None,
-    max_attempts: int,
-    retry_delay: float,
-    should_retry: RetryPredicate | None,
-    observer: AgentObserver | None,
-    used_agents: set[Agent],
-    used_providers: dict[int, object],
-    used_agents_lock: asyncio.Lock,
-) -> BatchItemResult[StructuredT]:
-    started = time.monotonic()
-    last_error: BaseException | None = None
-    usage = BatchUsage()
-    attempts = 0
-    for attempt in range(1, max_attempts + 1):
-        attempts = attempt
-        agent: Agent | None = None
-        baseline_usage = BatchUsage()
-        result = None
-        attempt_error: Exception | None = None
-        attempt_stage = "factory"
-        close_candidate = False
-        registered = False
-        bound_observer = (
-            BoundObserver(observer, task.id, attempt) if observer is not None else None
-        )
-        try:
-            created = await _call_factory(agent_factory, task)
-            candidate = (
-                await cast(Awaitable[Agent], created)
-                if inspect.isawaitable(created)
-                else created
-            )
-            if not isinstance(candidate, Agent):
-                raise TypeError("agent_factory must return an Agent")
-            agent = candidate
-            close_candidate = True
-            attempt_stage = "registration"
-            registration_error = await register_agent(
-                agent,
-                used_agents,
-                used_providers,
-                used_agents_lock,
-            )
-            if registration_error is not None:
-                close_candidate = registration_error.close_candidate
-                raise registration_error
-            registered = True
-            baseline_usage = _usage_from_messages(agent.messages)
-            attempt_stage = "prompt"
-            run_id = uuid4().hex
-            with (
-                batch_attempt(task.id, attempt, run_id),
-                usage_metric_context(
-                    surface="sdk",
-                    sdk_operation="run_many",
-                    sdk_run_id=run_id,
-                ),
-            ):
-                result = await agent.prompt_async(
-                    task.prompt,
-                    images=task.images,
-                    image_urls=task.image_urls,
-                    output_type=output_type,
-                    observer=bound_observer,
-                    timeout=timeout,
-                )
-            usage = _sum_batch_usage(
-                (
-                    usage,
-                    _subtract_usage(
-                        _usage_from_messages(result.messages), baseline_usage
-                    ),
-                )
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            attempt_error = exc
-            if agent is not None and registered:
-                attempt_usage = _usage_from_messages(agent.messages)
-                usage = _sum_batch_usage(
-                    (
-                        usage,
-                        _subtract_usage(
-                            attempt_usage,
-                            baseline_usage,
-                        ),
-                    )
-                )
-        finally:
-            close_error = await close_attempt_agent(agent, close_candidate)
-            if close_error is not None and attempt_error is not None:
-                emit_batch_error(bound_observer, close_error, stage="cleanup")
-            elif close_error is not None:
-                attempt_error = close_error
-                attempt_stage = "cleanup"
-                result = None
-        if result is not None:
-            return BatchItemResult(
-                task=task,
-                status="completed",
-                attempts=attempt,
-                duration_seconds=time.monotonic() - started,
-                result=result,
-                usage=usage,
-            )
-        last_error = attempt_error
-        if attempt_error is None:
-            break
-        emit_batch_error(bound_observer, attempt_error, stage=attempt_stage)
-        if attempt == max_attempts:
-            break
-        retry, last_error = await prepare_retry(
-            attempt_error,
-            should_retry=should_retry,
-            retry_delay=retry_delay,
-            observer=bound_observer,
-        )
-        if not retry:
-            break
-    if last_error is None:
-        last_error = RuntimeError("Batch task did not produce a result")
-    status = "timed_out" if isinstance(last_error, TimeoutError) else "error"
-    return BatchItemResult(
-        task=task,
-        status=status,
-        attempts=attempts,
-        duration_seconds=time.monotonic() - started,
-        error=last_error,
-        usage=usage,
     )
 
 
@@ -297,7 +313,7 @@ def _usage_from_messages(messages: Sequence[Message]) -> BatchUsage:
             cache_creation_input_tokens=int(usage.cache_creation_input_tokens or 0),
         )
         for message in messages
-        if (usage := getattr(message, "usage", None)) is not None
+        if (usage := message.usage) is not None
     )
 
 

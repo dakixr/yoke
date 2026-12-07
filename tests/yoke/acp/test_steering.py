@@ -9,16 +9,17 @@ import pytest
 from acp import RequestError
 from acp.agent.router import build_agent_router
 
-from yoke.acp.bridge import YokeAcpAgent
 from tests.yoke.acp.test_native_input import Connection, ReceiptNative
 from tests.yoke.http.test_attachment_continuation import RecordingProvider, app_for
+from yoke.acp.bridge import YokeAcpAgent
+from yoke.acp.state import ModelCatalog
 
 
 @pytest.mark.parametrize("indexed", [False, True])
 def test_steering_preserves_native_history_after_physical_drain(
     tmp_path, monkeypatch, indexed: bool
 ) -> None:
-    async def catalog(*_args):
+    async def catalog(*_args: object) -> tuple[ModelCatalog, str]:
         return {
             "fixture:model": {
                 "id": "fixture:model",
@@ -47,7 +48,7 @@ def test_steering_preserves_native_history_after_physical_drain(
             connection = Connection()
             agent.on_connect(connection)
             try:
-                data = await native.data(
+                data = await native.record(
                     "POST",
                     "session",
                     json={

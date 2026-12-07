@@ -1,10 +1,7 @@
-# ruff: noqa: D100, D103, S101
-
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, cast
-
 
 from yoke.agent.tools import EditTool
 

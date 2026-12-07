@@ -323,7 +323,7 @@ def test_import_and_full_rewrite_exclude_raw_usage_without_mutating_models(
     entry.metadata = {
         "compaction_handoff": {"retained_messages": [message.model_dump(mode="json")]}
     }
-    table.write_record(record, existing=existing, appended=None)
+    table.write_record(record, existing=existing)
     assert message.usage is not None and message.usage.raw
     loaded = store.load(record.id).conversation_entries[0]
     assert loaded.message is not None and loaded.message.usage is not None
@@ -446,6 +446,7 @@ def test_poison_image_is_left_inline_and_never_retried(tmp_path, monkeypatch, ki
 @pytest.mark.parametrize("failure", ["crash", "timeout"])
 def test_native_decoder_failure_is_contained(tmp_path, monkeypatch, failure):
     import subprocess
+
     from yoke.storage import image_worker
 
     url = image_url()

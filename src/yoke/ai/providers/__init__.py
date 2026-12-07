@@ -1,8 +1,8 @@
 """Lazy public exports; generate the matching stub with docs/tools/generate_exports.py."""
 
 from __future__ import annotations
+
 from importlib import import_module
-from typing import Any
 
 _LAZY_EXPORTS = {
     "CodexSubscriptionConfig": "yoke.ai.providers.codex.subscription",
@@ -24,7 +24,7 @@ _LAZY_EXPORTS = {
     "ProviderRef": "yoke.ai.providers.resolution",
     "ProviderRateLimitError": "yoke.ai.providers.base",
     "ProviderServerError": "yoke.ai.providers.base",
-    "UsageLogWriteError": "yoke.ai.providers.usage_writer",
+    "UsageLogWriteError": "yoke.ai.providers.usage",
     "ZAIConfig": "yoke.ai.providers.zai",
     "ZAIProvider": "yoke.ai.providers.zai",
     "available_provider_names": "yoke.ai.providers.resolution",
@@ -39,7 +39,7 @@ _LAZY_EXPORTS = {
 __all__ = list(_LAZY_EXPORTS)  # pyright: ignore[reportUnsupportedDunderAll]
 
 
-def __getattr__(name: str) -> Any:
+def __getattr__(name: str) -> object:
     """Resolve an export on first access, retaining normal module identity."""
     target = _LAZY_EXPORTS.get(name)
     if target is None:

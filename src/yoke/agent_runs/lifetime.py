@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 import os
-from pathlib import Path
 import sys
+from collections.abc import Callable
+from pathlib import Path
 
 from yoke.agent_runs.worker import Worker
 

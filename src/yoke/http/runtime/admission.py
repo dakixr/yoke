@@ -10,8 +10,8 @@ from yoke.http.runtime.entry_persistence import (
     input_is_persisted,
 )
 from yoke.http.runtime.persistence import TurnPersistence, run_blocking
-from yoke.http.runtime.status import RuntimeStatus
 from yoke.http.runtime.phase import Idle
+from yoke.http.runtime.status import RuntimeStatus
 from yoke.http.runtime.turns import ReservedInput
 from yoke.http.runtime.workspace import require_runtime_workspace
 from yoke.http.services.event_broker import EventService
@@ -92,7 +92,7 @@ class TurnAdmission:
             current = admissions.records.get(admission.id)
             if current is None or current.settled or current.state == "removed":
                 return
-            from yoke.session.input_phase import InputEvent, Paused, PauseCause
+            from yoke.session.input_phase import InputEvent, PauseCause, Paused
 
             pending.lifecycle.apply(
                 transaction,

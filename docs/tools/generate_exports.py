@@ -7,8 +7,8 @@ Use `--check` to verify that the committed stubs match it.
 from __future__ import annotations
 
 import ast
-from pathlib import Path
 import sys
+from pathlib import Path
 
 PACKAGES = (
     "yoke.agent",

@@ -1,29 +1,33 @@
-# ruff: noqa: D100, D101, D102, D103, S101
-
 from __future__ import annotations
 
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import ClassVar, cast
+from typing import cast, override
 
 import pytest
 
-from yoke.agent.models import Message
-from yoke.agent.models import TokenUsage
-from yoke.ai.providers.base import ProviderCancelledError
-from yoke.ai.providers.base import complete_with_cancel
+from yoke.agent.models import Message, TokenUsage
+from yoke.ai.providers.base import (
+    ProviderCancelledError,
+    ProviderDefaults,
+    complete_with_cancel,
+)
+from yoke.ai.providers.usage import (
+    UsageLogWriteError,
+    append_usage,
+    read_usage_events,
+    record_provider_usage,
+)
 from yoke.ai.providers.usage_context import usage_metric_context
-from yoke.ai.providers.usage_log import record_provider_usage
-from yoke.ai.providers.usage_writer import UsageLogWriteError
-from yoke.ai.providers.usage_writer import append_usage, read_usage_events
 
 
-class UsageProvider:
+class UsageProvider(ProviderDefaults):
     provider_name = "test-provider"
-    supports_image_inputs: ClassVar[bool] = False
-    max_images_per_message: ClassVar[int | None] = None
+    supports_image_inputs = False
+    max_images_per_message = None
 
+    @override
     def current_model_id(self) -> str:
         return "fallback-model"
 
@@ -147,6 +151,7 @@ def test_concurrent_metrics_are_distinct_rows(tmp_path: Path, monkeypatch) -> No
 
 def test_usage_transaction_rolls_back_on_failure(tmp_path: Path, monkeypatch) -> None:
     import sqlite3
+
     from yoke.session import SessionStore
 
     store = SessionStore()

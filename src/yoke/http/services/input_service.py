@@ -4,15 +4,15 @@ from __future__ import annotations
 
 from yoke.http.errors import ApiError
 from yoke.http.models.prompt import (
-    SessionInputs,
     InputInfo,
     PromptAdmissionReceipt,
     QueueHold,
+    SessionInputs,
 )
 from yoke.http.services.event_broker import EventService
 from yoke.http.services.prompt_queue import receipt
 from yoke.session import SessionStore
-from yoke.session.admissions import AdmissionStore
+from yoke.session.admissions import AdmissionRecord, AdmissionStore
 from yoke.session.input_lifecycle import InputLifecycle
 from yoke.session.input_phase import InputEvent, Paused, Promoted, Queued, Running
 from yoke.session.queue import prompt_queue_transaction
@@ -33,7 +33,7 @@ class InputService:
         self.events = events
         self.lifecycle = lifecycle
 
-    def get_input(self, session_id: str, input_id: str):  # noqa: ANN201
+    def get_input(self, session_id: str, input_id: str) -> AdmissionRecord:
         if self.store.summary_record(session_id) is None:
             from yoke.http.errors import session_not_found
 
@@ -66,7 +66,7 @@ class InputService:
             )
 
     @staticmethod
-    def info(record) -> InputInfo:  # noqa: ANN001
+    def info(record: AdmissionRecord) -> InputInfo:
         phase = record.phase
         return InputInfo(
             id=record.id,
@@ -123,7 +123,7 @@ class InputService:
                 replacing=True,
             )
 
-    def recover(self, session_id: str, input_id: str):  # noqa: ANN201
+    def recover(self, session_id: str, input_id: str) -> AdmissionRecord:
         with prompt_queue_transaction(self.store.directory, session_id) as tx:
             record = self.get_input(session_id, input_id)
             phase = record.phase

@@ -27,6 +27,7 @@ def request_payload(
     prompt_cache_key: str,
     turn_state: str | None,
 ) -> dict[str, object]:
+    """Build the canonical Codex Responses request payload."""
     instructions, input_items = convert_messages(messages)
     responses_lite = uses_responses_lite(config.model)
     client_metadata: dict[str, object] = {}
@@ -63,28 +64,34 @@ def request_headers(
     config: CodexSubscriptionConfig,
     prompt_cache_key: str,
     turn_state: str | None,
+    beta_header: str = "responses=experimental",
+    include_account_id: bool = True,
+    accept_sse: bool = True,
+    include_responses_lite_header: bool = True,
 ) -> dict[str, str]:
-    return {
+    """Build Codex request headers shared across HTTP SSE and WebSocket transports."""
+    headers: dict[str, str] = {
         "Authorization": f"Bearer {credentials.access}",
-        "chatgpt-account-id": credentials.account_id,
         "originator": originator_for_model(config.model, config.originator),
         "User-Agent": (
             f"yoke ({platform.system().lower()}; {platform.machine().lower()})"
         ),
-        "OpenAI-Beta": "responses=experimental",
-        "Accept": "text/event-stream",
+        "OpenAI-Beta": beta_header,
         "Content-Type": "application/json",
-        # Codex backends and codex-lb derive cache and account affinity
-        # from session_id; a per-request value scatters the prompt cache.
+        # Codex backends and codex-lb derive cache and account affinity from
+        # session_id, so retries and reconnect replays must reuse the cache key.
         "session_id": prompt_cache_key,
         "x-client-request-id": secrets.token_hex(16),
-        **({X_CODEX_TURN_STATE_HEADER: turn_state} if turn_state else {}),
-        **(
-            {X_OPENAI_INTERNAL_CODEX_RESPONSES_LITE_HEADER: "true"}
-            if uses_responses_lite(config.model)
-            else {}
-        ),
     }
+    if include_account_id:
+        headers["chatgpt-account-id"] = credentials.account_id
+    if accept_sse:
+        headers["Accept"] = "text/event-stream"
+    if turn_state:
+        headers[X_CODEX_TURN_STATE_HEADER] = turn_state
+    if include_responses_lite_header and uses_responses_lite(config.model):
+        headers[X_OPENAI_INTERNAL_CODEX_RESPONSES_LITE_HEADER] = "true"
+    return headers
 
 
 def hosted_image_payload(
@@ -94,9 +101,8 @@ def hosted_image_payload(
     config: CodexSubscriptionConfig,
     prompt_cache_key: str,
 ) -> dict[str, object]:
-    content: list[dict[str, object]] = [
-        {"type": "input_text", "text": prompt},
-    ]
+    """Build the hosted image generation Responses payload."""
+    content: list[dict[str, object]] = [{"type": "input_text", "text": prompt}]
     content.extend(
         {"type": "input_image", "image_url": image_url}
         for image_url in reference_image_urls

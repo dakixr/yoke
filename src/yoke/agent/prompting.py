@@ -51,8 +51,7 @@ def render_available_skills_message(
         "Available skills:",
         "Use the `skill` tool to activate skills by name when relevant.",
     ]
-    for skill in skills:
-        lines.append(f"- {skill.name}: {skill.description}")
+    lines.extend(f"- {skill.name}: {skill.description}" for skill in skills)
     return Message.system("\n".join(lines))
 
 

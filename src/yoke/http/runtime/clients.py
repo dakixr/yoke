@@ -6,13 +6,13 @@ from threading import RLock
 
 from yoke.http.errors import ApiError
 from yoke.http.models.prompt import (
-    PromptAdmissionRequest,
     PromptAdmissionReceipt,
+    PromptAdmissionRequest,
     QueueData,
     QueuePatchRequest,
 )
-from yoke.http.services.pending_input_service import PendingInputService
 from yoke.http.services.client_session import ClientSession
+from yoke.http.services.pending_input_service import PendingInputService
 
 
 class SessionClients:

@@ -32,6 +32,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _ignore_event(_event: str, _payload: dict[str, object]) -> None:
+    """Swallow tool events when the caller registered no handler."""
+
+
 class AgentRun:
     """Own a run's callbacks and working context until completion or interruption."""
 
@@ -150,7 +154,7 @@ class AgentRun:
                 iteration=iteration,
                 context=context,
                 tool_calls=tool_calls,
-                emit=lambda event, payload: on_event and on_event(event, payload),
+                emit=on_event or _ignore_event,
                 stop_requested=stop_requested,
                 raise_if_stopped=self._raise_if_stopped,
                 before_tool_call=before_tool_call,
@@ -175,7 +179,7 @@ class AgentRun:
             iteration=iteration,
             prepared_calls=prepared_calls,
             context=context,
-            emit=lambda event, payload: on_event and on_event(event, payload),
+            emit=on_event or _ignore_event,
             stop_requested=stop_requested,
             after_tool_call=after_tool_call,
         )
@@ -184,7 +188,7 @@ class AgentRun:
         # context such as attach_image uses a user-role message, so interleaving
         # it after the first result of a multi-call batch leaves the remaining
         # calls open and violates the provider/tool sequence.
-        for tool_call, arguments, result, projection in tool_results:
+        for tool_call, _arguments, result, projection in tool_results:
             self.runtime.context_manager.append_tool_result(
                 context,
                 tool_call_id=tool_call.id,
@@ -225,18 +229,18 @@ class AgentRun:
         result: dict[str, object],
     ) -> None:
         tool = self.runtime.tools.get(tool_name)
-        if tool is None or not hasattr(tool, "pending_context_messages"):
+        if tool is None:
             return
         try:
             invocation = tool.parse_arguments(arguments)
-        except Exception:
+        except Exception:  # noqa: BLE001 - the tool result already reports invalid arguments
             # Invalid arguments are a model mistake already reported in the
             # tool result, not an internal failure.
             logger.debug("Skipping pending context for tool %s", tool_name)
             return
         try:
             pending = invocation.pending_context_messages(result)
-        except Exception:
+        except Exception:  # noqa: BLE001 - context collection must not fail the turn
             logger.warning(
                 "Could not collect pending context for tool %s",
                 tool_name,

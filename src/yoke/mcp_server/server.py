@@ -2,23 +2,26 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from anyio.to_thread import run_sync
-from mcp.server.lowlevel import Server
-from mcp.server.auth.routes import build_resource_metadata_url
-from mcp.server.auth.routes import create_auth_routes
-from mcp.server.auth.routes import create_protected_resource_routes
+from mcp.server.auth.routes import (
+    build_resource_metadata_url,
+    create_auth_routes,
+    create_protected_resource_routes,
+)
 from mcp.server.auth.settings import ClientRegistrationOptions
+from mcp.server.lowlevel import Server
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import CallToolRequestParams
-from mcp.types import CallToolResult
-from mcp.types import ListToolsResult
-from mcp.types import PaginatedRequestParams
+from mcp.types import (
+    CallToolRequestParams,
+    CallToolResult,
+    ListToolsResult,
+    PaginatedRequestParams,
+)
 from pydantic import AnyHttpUrl
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -32,6 +35,20 @@ from yoke.mcp_server.auth import SingleUserOAuthProvider
 from yoke.mcp_server.bearer import BearerTokenMiddleware
 from yoke.mcp_server.config import MCPServerConfig
 from yoke.mcp_server.process_runtime import ProcessRuntime
+
+_SERVER_INSTRUCTIONS = (
+    "Inspect before modifying. "
+    "Use mcp_inspect before mcp_call when accessing configured downstream MCP servers. "
+    "Use apply_patch for file changes. Use command_exec with cmd as shell text "
+    "or argv as an argument array, never an array under cmd. Correct invalid "
+    "arguments and retry the authorized operation; an input error is not a "
+    "permission denial. Report only actions actually attempted and results "
+    "actually verified. Use process_read while running or has_more_output "
+    "is true, process_input to send nonempty terminal input, and "
+    "process_cancel to terminate an owned process tree. Session IDs and "
+    "opaque output cursors remain valid after completion. Copy cursors back "
+    "unchanged rather than interpreting them."
+)
 
 
 @dataclass(slots=True)
@@ -58,7 +75,7 @@ def create_service(config: MCPServerConfig) -> MCPService:
     adapter = ToolAdapter(config, runtime, downstream_manager)
 
     @asynccontextmanager
-    async def lifespan(_: Server[ProcessRuntime]) -> AsyncIterator[ProcessRuntime]:
+    async def lifespan(_: Server[ProcessRuntime]) -> AsyncGenerator[ProcessRuntime]:
         try:
             yield runtime
         finally:
@@ -66,10 +83,12 @@ def create_service(config: MCPServerConfig) -> MCPService:
             await run_sync(downstream_manager.close)
             await runtime.close()
 
-    async def list_tools(_: Any, __: PaginatedRequestParams | None) -> ListToolsResult:
+    async def list_tools(
+        _: object, __: PaginatedRequestParams | None
+    ) -> ListToolsResult:
         return ListToolsResult(tools=adapter.list_tools())
 
-    async def call_tool(_: Any, params: CallToolRequestParams) -> CallToolResult:
+    async def call_tool(_: object, params: CallToolRequestParams) -> CallToolResult:
         arguments = params.arguments if isinstance(params.arguments, dict) else {}
         return await adapter.call_tool(params.name, arguments)
 
@@ -78,19 +97,7 @@ def create_service(config: MCPServerConfig) -> MCPService:
         version=__version__,
         title="Yoke server harness",
         description="Tool-only remote coding and server execution harness.",
-        instructions=(
-            "Inspect before modifying. "
-            "Use mcp_inspect before mcp_call when accessing configured downstream MCP servers. "
-            "Use apply_patch for file changes. Use command_exec with cmd as shell text "
-            "or argv as an argument array, never an array under cmd. Correct invalid "
-            "arguments and retry the authorized operation; an input error is not a "
-            "permission denial. Report only actions actually attempted and results "
-            "actually verified. Use process_read while running or has_more_output "
-            "is true, process_input to send nonempty terminal input, and "
-            "process_cancel to terminate an owned process tree. Session IDs and "
-            "opaque output cursors remain valid after completion. Copy cursors back "
-            "unchanged rather than interpreting them."
-        ),
+        instructions=_SERVER_INSTRUCTIONS,
         lifespan=lifespan,
         on_list_tools=list_tools,
         on_call_tool=call_tool,
@@ -104,50 +111,9 @@ def create_service(config: MCPServerConfig) -> MCPService:
             "http://[::1]:*",
         ],
     )
-    custom_routes = [Route("/healthz", _health)]
-    oauth_provider = None
-    resource_metadata_url = None
-    if config.oauth_issuer_url and config.oauth_authorization_password:
-        if config.oauth_state_file is None:  # pragma: no cover - validated by config
-            raise RuntimeError("OAuth state file was not configured")
-        issuer_url = AnyHttpUrl(config.oauth_issuer_url)
-        resource_url = AnyHttpUrl(f"{config.oauth_issuer_url}/mcp")
-        oauth_provider = SingleUserOAuthProvider(
-            issuer_url=config.oauth_issuer_url,
-            resource_url=str(resource_url),
-            authorization_password=config.oauth_authorization_password,
-            state_file=config.oauth_state_file,
-            allowed_redirect_hosts=config.oauth_allowed_redirect_hosts,
-        )
-        custom_routes.extend(
-            create_auth_routes(
-                oauth_provider,
-                issuer_url,
-                client_registration_options=ClientRegistrationOptions(
-                    enabled=True,
-                    valid_scopes=["yoke"],
-                    default_scopes=["yoke"],
-                ),
-            )
-        )
-        custom_routes.extend(
-            create_protected_resource_routes(
-                resource_url,
-                [issuer_url],
-                resource_name="Yoke MCP",
-            )
-        )
-        custom_routes.extend(
-            [
-                Route("/oauth/consent", oauth_provider.consent_page, methods=["GET"]),
-                Route(
-                    "/oauth/consent",
-                    oauth_provider.complete_consent,
-                    methods=["POST"],
-                ),
-            ]
-        )
-        resource_metadata_url = str(build_resource_metadata_url(resource_url))
+    custom_routes: list[Route] = [Route("/healthz", _health)]
+    oauth_provider, resource_metadata_url, oauth_routes = _configure_oauth(config)
+    custom_routes.extend(oauth_routes)
 
     starlette_app = server.streamable_http_app(
         streamable_http_path="/mcp",
@@ -173,6 +139,43 @@ def create_service(config: MCPServerConfig) -> MCPService:
         oauth_provider=oauth_provider,
         downstream_manager=downstream_manager,
     )
+
+
+def _configure_oauth(
+    config: MCPServerConfig,
+) -> tuple[SingleUserOAuthProvider | None, str | None, list[Route]]:
+    if not (config.oauth_issuer_url and config.oauth_authorization_password):
+        return None, None, []
+    if config.oauth_state_file is None:  # pragma: no cover - validated by config
+        raise RuntimeError("OAuth state file was not configured")
+    issuer_url = AnyHttpUrl(config.oauth_issuer_url)
+    resource_url = AnyHttpUrl(f"{config.oauth_issuer_url}/mcp")
+    provider = SingleUserOAuthProvider(
+        issuer_url=config.oauth_issuer_url,
+        resource_url=str(resource_url),
+        authorization_password=config.oauth_authorization_password,
+        state_file=config.oauth_state_file,
+        allowed_redirect_hosts=config.oauth_allowed_redirect_hosts,
+    )
+    routes: list[Route] = [
+        *create_auth_routes(
+            provider,
+            issuer_url,
+            client_registration_options=ClientRegistrationOptions(
+                enabled=True,
+                valid_scopes=["yoke"],
+                default_scopes=["yoke"],
+            ),
+        ),
+        *create_protected_resource_routes(
+            resource_url,
+            [issuer_url],
+            resource_name="Yoke MCP",
+        ),
+        Route("/oauth/consent", provider.consent_page, methods=["GET"]),
+        Route("/oauth/consent", provider.complete_consent, methods=["POST"]),
+    ]
+    return provider, str(build_resource_metadata_url(resource_url)), routes
 
 
 async def _health(_: Request) -> JSONResponse:

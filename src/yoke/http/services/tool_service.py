@@ -8,7 +8,7 @@ from yoke.http.errors import ApiError, session_not_found
 from yoke.http.models.common import LocationInfo
 from yoke.http.models.tool import ToolInfo, ToolListResponse
 from yoke.http.runtime.registry import SessionRuntimeRegistry
-from yoke.session import SessionStore
+from yoke.session import SessionRecord, SessionStore
 from yoke.session.workspace import require_session_workspace
 
 
@@ -91,7 +91,7 @@ class ToolService:
             )
         return root
 
-    def _require_record(self, session_id: str):  # noqa: ANN202
+    def _require_record(self, session_id: str) -> SessionRecord:
         record = self.store.summary_record(session_id)
         if record is None:
             raise session_not_found()

@@ -3,21 +3,23 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
 import importlib
 import json
-from pathlib import Path
+import runpy
 import shutil
 import subprocess
-import runpy
 import sys
+from collections.abc import Callable
+from pathlib import Path
 from types import SimpleNamespace
+from typing import override
 
 import pytest
 from pydantic_core import PydanticSerializationError
 
 from yoke.agent.models import Message
 from yoke.ai import BatchUsage, ConsoleObserver
+from yoke.ai.providers.base import ProviderDefaults
 
 PREFIX = "yoke.agent.skills.built_in.yoke-subagents.scripts"
 support = importlib.import_module(f"{PREFIX}.orchestration_support")
@@ -25,7 +27,7 @@ fan = importlib.import_module(f"{PREFIX}.fan_out")
 pair = importlib.import_module(f"{PREFIX}.review_pair")
 
 
-class ScriptedProvider:
+class ScriptedProvider(ProviderDefaults):
     supports_image_inputs = False
     max_images_per_message = None
 
@@ -51,6 +53,7 @@ class ScriptedProvider:
         self.prompts.append(prompt)
         return Message.assistant(self.answer(prompt, len(self.prompts)))
 
+    @override
     def close(self) -> None:
         self.closed = True
 

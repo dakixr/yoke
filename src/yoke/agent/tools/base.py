@@ -3,28 +3,25 @@
 from __future__ import annotations
 
 import os
-import subprocess
-from abc import ABC
-from abc import abstractmethod
-from collections.abc import Callable
-from collections.abc import Iterable
-from fnmatch import fnmatch
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import ClassVar
-from typing import cast
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar, Protocol, Self, cast, override
 
-from pydantic import BaseModel
-from pydantic import ConfigDict
-from pydantic import PrivateAttr
+from pydantic import BaseModel, ConfigDict, PrivateAttr
 
-from yoke.agent.models import AgentContext
-from yoke.agent.models import Message
+from yoke.agent.models import AgentContext, Message
 
 if TYPE_CHECKING:
     from yoke.agent.tools.context import ToolRuntimeContext
 
 DEFAULT_GLOB = "*"
+
+
+class Closeable(Protocol):
+    """A resource whose lifetime a tool owns."""
+
+    def close(self) -> None: ...
 
 
 class LocalTool(BaseModel, ABC):
@@ -37,6 +34,8 @@ class LocalTool(BaseModel, ABC):
     is_yoke_tool: ClassVar[bool] = False
     execute_in_process: ClassVar[bool] = False
     provider_result_projection: ClassVar[str | None] = None
+    preserve_cancelled_result: ClassVar[bool] = False
+    """Keep a cancelled in-process result, such as a process handle or cursor."""
     _context: dict[str, object] = PrivateAttr(default_factory=dict)
 
     def binding_value(self, key: str) -> object | None:
@@ -47,33 +46,41 @@ class LocalTool(BaseModel, ABC):
         """Attach tool-local execution state for later parsed invocations."""
         self._context[key] = value
 
+    def bindings(self) -> dict[str, object]:
+        """Return a copy of every execution binding."""
+        return dict(self._context)
+
+    def replace_bindings(self, bindings: Mapping[str, object]) -> None:
+        """Replace execution bindings verbatim, without subclass validation."""
+        self._context = dict(bindings)
+
+    def rebind(self, **context: object) -> Self:
+        """Replace execution bindings through the subclass validation hook."""
+        self._bind_context(**context)
+        return self
+
     @classmethod
     def bind(cls, **context: object) -> LocalTool:
         """Create a bound tool instance with the given execution context."""
-        tool = cls.model_construct()
-        tool._bind_context(**context)
-        return tool
+        return cls.model_construct().rebind(**context)
 
     def _bind_context(self, **context: object) -> None:
         self._context = dict(context)
 
-    def _inherit_context(self, prototype: LocalTool) -> None:
-        self._bind_context(**prototype._context)
-
-    def bind_runtime_context(self, runtime_context: object) -> None:
+    def bind_runtime_context(self, runtime_context: ToolRuntimeContext) -> None:
         """Attach provider/model runtime context metadata to this tool."""
         self._context["runtime_context"] = runtime_context
-        for key in ("root", "home", "provider", "model", "cancel_requested"):
-            if hasattr(runtime_context, key):
-                self._context.setdefault(key, getattr(runtime_context, key))
-        if hasattr(runtime_context, "command_process_manager"):
-            self._context["command_process_manager"] = getattr(
-                runtime_context, "command_process_manager"
-            )
-        if hasattr(runtime_context, "seen_command_completion_events"):
-            self._context["seen_command_completion_events"] = getattr(
-                runtime_context, "seen_command_completion_events"
-            )
+        self._context.setdefault("root", runtime_context.root)
+        self._context.setdefault("home", runtime_context.home)
+        self._context.setdefault("provider", runtime_context.provider)
+        self._context.setdefault("model", runtime_context.model)
+        self._context.setdefault("cancel_requested", runtime_context.cancel_requested)
+        self._context["command_process_manager"] = (
+            runtime_context.command_process_manager
+        )
+        self._context["seen_command_completion_events"] = (
+            runtime_context.seen_command_completion_events
+        )
 
     def _is_cancel_requested(self) -> bool:
         callback = self._context.get("cancel_requested")
@@ -82,7 +89,7 @@ class LocalTool(BaseModel, ABC):
         callback_fn = cast(Callable[[], object], callback)
         return bool(callback_fn())
 
-    def _supports_parallel_in_process(self) -> bool:
+    def supports_parallel_in_process(self) -> bool:
         """Return whether this parent-process tool is safe to run concurrently."""
         return False
 
@@ -107,9 +114,7 @@ class LocalTool(BaseModel, ABC):
 
     def parse_arguments(self, arguments: dict[str, object]) -> LocalTool:
         """Parse the given arguments dict and return a bound tool instance."""
-        parsed = self.__class__.model_validate(arguments)
-        parsed._inherit_context(self)
-        return parsed
+        return self.__class__.model_validate(arguments).rebind(**self.bindings())
 
     @abstractmethod
     def execute(self) -> dict[str, object]:
@@ -122,7 +127,7 @@ class LocalTool(BaseModel, ABC):
         result: dict[str, object],
     ) -> None:
         """Apply any side effects of the tool result to the agent context."""
-        return None
+        del context, result
 
     def pending_context_messages(
         self,
@@ -132,7 +137,7 @@ class LocalTool(BaseModel, ABC):
         del result
         return []
 
-    def owned_resources(self) -> tuple[object, ...]:
+    def owned_resources(self) -> tuple[Closeable, ...]:
         """Return closeable resources whose lifetime follows this tool."""
         return ()
 
@@ -142,6 +147,7 @@ class WorkspaceTool(LocalTool):
 
     _root: Path = PrivateAttr()
 
+    @override
     def _bind_context(self, **context: object) -> None:
         root = context.get("root")
         if root is None:
@@ -224,89 +230,6 @@ class WorkspaceTool(LocalTool):
             return path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             return None
-
-    def _walk(self, path: Path) -> Iterable[Path]:
-        if path.is_file():
-            yield path
-            return
-        yield path
-        for root, dirs, files in os.walk(path):
-            dirs[:] = sorted(entry for entry in dirs if entry != ".git")
-            current_root = Path(root)
-            for name in sorted(files):
-                yield current_root / name
-            for name in dirs:
-                yield current_root / name
-
-    def _iter_files(self, path: Path, *, glob: str = DEFAULT_GLOB) -> Iterable[Path]:
-        if path.is_file():
-            if fnmatch(path.name, glob):
-                yield path
-            return
-
-        git_candidates = self._iter_git_files(path, glob=glob)
-        if git_candidates is not None:
-            yield from git_candidates
-            return
-
-        for root, dirs, files in os.walk(path):
-            dirs[:] = sorted(entry for entry in dirs if entry != ".git")
-            current_root = Path(root)
-            for name in sorted(files):
-                if fnmatch(name, glob):
-                    yield current_root / name
-
-    def _iter_git_files(self, path: Path, *, glob: str) -> Iterable[Path] | None:
-        root = self._require_live_root()
-        try:
-            path.relative_to(root)
-        except ValueError:
-            return None
-        try:
-            completed = subprocess.run(  # noqa: S603
-                [  # noqa: S607
-                    "git",
-                    "-C",
-                    str(root),
-                    "ls-files",
-                    "--cached",
-                    "--others",
-                    "--exclude-standard",
-                    "--full-name",
-                    "--",
-                    self._git_pathspec(path),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-        except OSError:
-            return None
-        if completed.returncode != 0:
-            return None
-
-        resolved_path = path.resolve()
-        seen: set[Path] = set()
-        candidates: list[Path] = []
-        for line in completed.stdout.splitlines():
-            candidate = (root / line).resolve()
-            if not candidate.exists() or not candidate.is_file():
-                continue
-            try:
-                candidate.relative_to(resolved_path)
-            except ValueError:
-                if candidate != resolved_path:
-                    continue
-            if candidate not in seen and fnmatch(candidate.name, glob):
-                seen.add(candidate)
-                candidates.append(candidate)
-        return candidates
-
-    def _git_pathspec(self, path: Path) -> str:
-        relative = path.relative_to(self._require_live_root())
-        if not relative.parts:
-            return "."
-        return str(relative)
 
 
 def _ensure_parent_directory(path: Path, *, root: Path) -> None:

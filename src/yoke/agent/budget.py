@@ -2,18 +2,26 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
-from yoke.agent.compaction import CompactionPolicy
-from yoke.agent.compaction import Compactor
-from yoke.agent.compaction import DEFAULT_HANDOFF_TARGET_TOKENS
-from yoke.agent.compaction import DEFAULT_KEEP_RECENT_TOKENS
-from yoke.agent.compaction import DEFAULT_RECENT_USER_TOKENS
-from yoke.agent.compaction import DEFAULT_RESERVED_OUTPUT_TOKENS
-from yoke.agent.compaction import DEFAULT_TOTAL_CONTEXT_TOKENS
+from yoke.agent.compaction import (
+    DEFAULT_HANDOFF_TARGET_TOKENS,
+    DEFAULT_KEEP_RECENT_TOKENS,
+    DEFAULT_RECENT_USER_TOKENS,
+    DEFAULT_RESERVED_OUTPUT_TOKENS,
+    DEFAULT_TOTAL_CONTEXT_TOKENS,
+    CompactionPolicy,
+    Compactor,
+)
 from yoke.agent.context import ContextManager
-from yoke.ai.providers.base import ModelCatalogProvider
-from yoke.ai.providers.base import ProviderModelInfo, BaseProvider, provider_identity
+from yoke.agent.models import Message
+from yoke.ai.providers.base import (
+    ModelCatalogProvider,
+    Provider,
+    ProviderModelInfo,
+    provider_identity,
+)
 
 _DEFAULT_RESERVED_OUTPUT_RATIO = 0.16
 _DEFAULT_KEEP_RECENT_RATIO = 0.11
@@ -38,8 +46,8 @@ class ProviderCompactionBudget:
 
 def build_provider_context_manager(
     *,
-    provider: object,
-    instructions,
+    provider: Provider,
+    instructions: Sequence[Message] | None,
 ) -> ContextManager:
     """Create a context manager budgeted from the provider's active model."""
     budget = resolve_provider_compaction_budget(provider)
@@ -51,7 +59,7 @@ def build_provider_context_manager(
 
 
 def resolve_provider_compaction_budget(
-    provider: object,
+    provider: Provider,
 ) -> ProviderCompactionBudget:
     """Resolve compaction policy and token estimator from provider metadata."""
     provider_name = _provider_name(provider)
@@ -68,7 +76,7 @@ def resolve_provider_compaction_budget(
 def rebind_context_manager_budget(
     context_manager: ContextManager,
     *,
-    provider: object,
+    provider: Provider,
 ) -> ProviderCompactionBudget:
     """Reapply provider-derived compaction settings to one context manager."""
     budget = resolve_provider_compaction_budget(provider)
@@ -80,10 +88,9 @@ def rebind_context_manager_budget(
 
 
 def current_context_fits_provider_budget(
-    context_manager: ContextManager,
-    messages,
+    messages: Iterable[Message],
     *,
-    provider: object,
+    provider: Provider,
 ) -> tuple[bool, ProviderCompactionBudget, int]:
     """Return whether the current context fits the target provider budget."""
     budget = resolve_provider_compaction_budget(provider)
@@ -99,7 +106,7 @@ def current_context_fits_provider_budget(
     return fits, budget, estimate.input_tokens
 
 
-def _require_provider_model_info(provider: object) -> ProviderModelInfo:
+def _require_provider_model_info(provider: Provider) -> ProviderModelInfo:
     if not isinstance(provider, ModelCatalogProvider):
         raise ValueError(
             "The current provider does not expose model metadata required "
@@ -114,7 +121,7 @@ def _require_provider_model_info(provider: object) -> ProviderModelInfo:
     return model_info
 
 
-def _provider_model_info_or_fallback(provider: object) -> ProviderModelInfo:
+def _provider_model_info_or_fallback(provider: Provider) -> ProviderModelInfo:
     try:
         return _require_provider_model_info(provider)
     except ValueError:
@@ -132,15 +139,11 @@ def _provider_model_info_or_fallback(provider: object) -> ProviderModelInfo:
                 "high",
                 "xhigh",
             ),
-            supports_image_inputs=(
-                provider.supports_image_inputs
-                if isinstance(provider, BaseProvider)
-                else getattr(provider, "supports_image_inputs", None)
-            ),
+            supports_image_inputs=provider.supports_image_inputs,
         )
 
 
-def _provider_name(provider: object) -> str:
+def _provider_name(provider: Provider) -> str:
     provider_name = provider_identity(provider).name
     if provider_name != "unknown":
         return provider_name.strip().lower()

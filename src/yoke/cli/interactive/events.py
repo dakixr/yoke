@@ -2,6 +2,7 @@
 
 from queue import Queue
 from threading import Event, Thread
+from typing import override
 
 from yoke.cli.interactive.common import InputFunc, InputInterrupted
 
@@ -13,6 +14,7 @@ class WakeQueue[T](Queue[T]):
         super().__init__()
         self._wake = wake
 
+    @override
     def put(self, item: T, block: bool = True, timeout: float | None = None) -> None:
         """Publish before waking so a consumer cannot miss the item."""
         super().put(item, block, timeout)
@@ -26,7 +28,7 @@ def start_basic_input_reader(
     def read_input() -> None:
         while True:
             try:
-                raw = input_func("› ")
+                raw = input_func("\u203a ")
             except KeyboardInterrupt:
                 input_queue.put(InputInterrupted())
                 return

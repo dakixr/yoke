@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from yoke.agent.models import ConversationEntry
 from yoke.http.errors import ApiError
-from yoke.session import SessionStore
 from yoke.http.reads.catalog import SessionCatalogQueries
+from yoke.session import SessionStore
 
 # UNION, rather than UNION ALL, also bounds corrupt cycles without a depth cap.
 _PATH = """WITH RECURSIVE path(id, parent_id, kind, seq) AS (

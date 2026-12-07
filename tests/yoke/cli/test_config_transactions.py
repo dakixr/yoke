@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-import json
 from pathlib import Path
 from threading import Barrier
-from typing import Iterator
 
 import pytest
 import typer
@@ -18,8 +18,7 @@ from yoke.cli.interactive import tools_menu
 from yoke.cli.models_app import set_default_model
 from yoke.cli.tools import app as tools_app
 from yoke.cli.tools import policy as config_policy
-from yoke.cli.tools.policy import default_yoke_config
-from yoke.cli.tools.policy import load_config_file
+from yoke.cli.tools.policy import default_yoke_config, load_config_file
 
 
 def _avoid_model_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -43,7 +42,7 @@ def test_concurrent_model_and_tool_commands_preserve_both_changes(
     writers_ready = Barrier(2)
 
     @contextmanager
-    def synchronized_lock(path: Path) -> Iterator[None]:
+    def synchronized_lock(path: Path) -> Generator[None]:
         writers_ready.wait(timeout=5)
         with real_lock(path):
             yield

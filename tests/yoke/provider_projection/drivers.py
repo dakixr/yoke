@@ -9,30 +9,30 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
-from yoke.agent.loop import AgentStoppedError
-from yoke.agent.models import ConversationEntry, Message
-from yoke.agent.multimodal import build_image_user_message
-from yoke.cli.image_input import build_user_message
-from yoke.agent.compaction import force_compact_agent
 from tests.yoke.session_support import (
     StoredSession,
     persist_session_state,
     save_active_session,
 )
+from yoke.agent.compaction import force_compact_agent
+from yoke.agent.loop import AgentStoppedError
+from yoke.agent.models import ConversationEntry, Message
+from yoke.agent.multimodal import build_image_user_message
 from yoke.agent.session_tree import (
-    SessionTree,
     ConversationProjection,
+    SessionTree,
     parse_memory_message,
 )
 from yoke.agent.skills import activate_skills
-from yoke.ai.providers.usage_context import usage_metric_context
-from yoke.session.repository import fallback_session_title
-from yoke.session.repository.utils import new_unique_session_id
 from yoke.ai.providers.base import complete_with_cancel
+from yoke.ai.providers.usage_context import usage_metric_context
+from yoke.cli.image_input import build_user_message
 from yoke.http.app import HttpAppSettings, create_app
 from yoke.session import SessionStore
-from yoke.session.title import generate_session_title
 from yoke.session.interrupt import interrupted_turn_snapshot
+from yoke.session.repository import fallback_session_title
+from yoke.session.repository.utils import new_unique_session_id
+from yoke.session.title import generate_session_title
 
 from .recording import Gate
 from .runtime import World

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import socket
+import sys
 
 import pytest
 
@@ -31,7 +32,7 @@ def test_kernel_peer_uid_is_current_user():
 
 def test_peer_uid_without_so_peercred_uses_getpeereid(monkeypatch):
     # macOS has no SO_PEERCRED; the owner must still be admitted there.
-    monkeypatch.delattr(socket, "SO_PEERCRED", raising=False)
+    monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr("yoke.daemon.peer._getpeereid_uid", lambda _fd: os.getuid())
     left, right = socket.socketpair()
     try:

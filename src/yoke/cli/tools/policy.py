@@ -4,23 +4,18 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
 
-from pydantic import BaseModel
-from pydantic import ConfigDict
-from pydantic import Field
-from pydantic import ValidationError
-from pydantic import field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from yoke._file_io import atomic_write_text
-from yoke._file_io import exclusive_file_lock
+from yoke._file_io import atomic_write_text, exclusive_file_lock
 from yoke.agent.capabilities import known_builtin_capability_ids
 
 GLOB_META_CHARS = ("*", "?", "[")
 
 
-class ToolPolicy(str, Enum):
+class ToolPolicy(StrEnum):
     """ToolPolicy."""
 
     allow = "allow"
@@ -204,10 +199,7 @@ def _update_config_file(
 def default_yoke_config() -> PiConfig:
     """default_yoke_config."""
     return PiConfig(
-        capabilities={
-            capability_id: ToolPolicy.allow
-            for capability_id in DEFAULT_ALLOWED_CAPABILITY_IDS
-        }
+        capabilities=dict.fromkeys(DEFAULT_ALLOWED_CAPABILITY_IDS, ToolPolicy.allow)
     )
 
 

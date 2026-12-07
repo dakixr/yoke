@@ -1,17 +1,18 @@
 from __future__ import annotations
-from tests.yoke.http.fake_session_agent import FakeSessionAgent
 
-# ruff: noqa: D100,D101,D102,D103,S101
 import logging
 from collections import defaultdict
 from pathlib import Path
+from typing import override
 
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.yoke.http.fake_session_agent import FakeSessionAgent
 from yoke.agent.loop import AgentResult
 from yoke.agent.models import Message
 from yoke.agent.session_tree import SessionTree
+from yoke.ai.providers.base import ProviderDefaults
 from yoke.http.app import HttpAppSettings, create_app
 from yoke.session import SessionRecord
 
@@ -51,6 +52,7 @@ class CustomAgent(FakeSessionAgent):
         self.close_counts = close_counts
         self.fail = fail
 
+    @override
     def run(
         self, prompt: str, *, user_message: Message | None = None, **_kwargs
     ) -> AgentResult:
@@ -69,6 +71,7 @@ class CustomAgent(FakeSessionAgent):
             conversation_entries=list(tree.entries),
         )
 
+    @override
     def close(self) -> None:
         if self.fake_is_turn:
             self.close_counts[self.record.id] += 1
@@ -115,7 +118,7 @@ def test_completed_and_failed_custom_agents_are_closed_once(
     assert close_counts["session-a"] == 1
 
 
-class CloseCountingProvider:
+class CloseCountingProvider(ProviderDefaults):
     supports_image_inputs = True
 
     def __init__(self) -> None:
@@ -132,6 +135,7 @@ class CloseCountingProvider:
             return Message.assistant("Generated title")
         return Message.assistant("done")
 
+    @override
     def close(self) -> None:
         self.close_count += 1
 

@@ -1,22 +1,21 @@
 from __future__ import annotations
 
-# ruff: noqa: D100,D103,S101
-
 import json
 from pathlib import Path
+from typing import override
 
 from yoke.agent.context import ContextManager
 from yoke.agent.loop import RuntimeAgent
 from yoke.agent.loop.forking import promote_runtime_fork
 from yoke.agent.loop.types import AfterToolCallResult
-from yoke.agent.models import Message
-from yoke.agent.models import ToolCall
-from yoke.agent.models import ToolFunction
+from yoke.agent.models import Message, ToolCall, ToolFunction
 from yoke.agent.session_tree import SessionTree
+from yoke.agent.tool_result_projection import (
+    project_tool_result_content,
+    project_tool_results_for_provider,
+)
 from yoke.agent.tools import FdTool
-from yoke.agent.tool_result_projection import project_tool_result_content
-from yoke.agent.tool_result_projection import project_tool_results_for_provider
-from yoke.ai.providers.base import Provider
+from yoke.ai.providers.base import ProviderDefaults
 
 
 def _call(tool_name: str, call_id: str = "call-1") -> ToolCall:
@@ -40,7 +39,7 @@ def test_session_tree_moves_runtime_projection_to_entry_metadata() -> None:
         }
     )
     result = Message.tool("call-1", canonical)
-    result._provider_result_projection = "fd"
+    result.set_provider_result_projection("fd")
 
     tree = SessionTree.from_messages(
         [
@@ -52,7 +51,7 @@ def test_session_tree_moves_runtime_projection_to_entry_metadata() -> None:
 
     assert entry.metadata["provider_result_projection"] == "fd"
     assert entry.message is not None
-    assert entry.message._provider_result_projection is None
+    assert entry.message.provider_result_projection is None
     assert entry.message == Message.tool("call-1", canonical)
 
 
@@ -60,11 +59,11 @@ def test_runtime_projection_marker_is_invisible_to_message_equality() -> None:
     canonical = Message.tool("call-1", '{"ok":true}')
     projected = canonical.model_copy(deep=True)
 
-    projected._provider_result_projection = "fd"
+    projected.set_provider_result_projection("fd")
 
     assert projected == canonical
     assert projected.model_dump() == canonical.model_dump()
-    assert projected.model_copy(deep=True)._provider_result_projection == "fd"
+    assert projected.model_copy(deep=True).provider_result_projection == "fd"
 
 
 def test_owned_runtime_rehydrates_projection_without_mutating_entries() -> None:
@@ -77,7 +76,7 @@ def test_owned_runtime_rehydrates_projection_without_mutating_entries() -> None:
         }
     )
     result = Message.tool("call-1", canonical)
-    result._provider_result_projection = "fd"
+    result.set_provider_result_projection("fd")
     entries = list(
         SessionTree.from_messages(
             [
@@ -88,15 +87,15 @@ def test_owned_runtime_rehydrates_projection_without_mutating_entries() -> None:
     )
     canonical_entry = next(entry for entry in entries if entry.kind == "tool_result")
     assert canonical_entry.message is not None
-    assert canonical_entry.message._provider_result_projection is None
+    assert canonical_entry.message.provider_result_projection is None
 
     seed = SessionTree.take_validated_runtime(entries)
 
     runtime_result = next(
         message for message in seed.messages if message.role == "tool"
     )
-    assert runtime_result._provider_result_projection == "fd"
-    assert canonical_entry.message._provider_result_projection is None
+    assert runtime_result.provider_result_projection == "fd"
+    assert canonical_entry.message.provider_result_projection is None
     assert canonical_entry.message == Message.tool("call-1", canonical)
 
 
@@ -407,7 +406,7 @@ def test_provider_projection_changes_only_the_provider_copy() -> None:
         Message(role="assistant", tool_calls=[_call("fd")]),
         Message.tool("call-1", canonical),
     ]
-    messages[1]._provider_result_projection = "fd"
+    messages[1].set_provider_result_projection("fd")
 
     projected = project_tool_results_for_provider(messages)
 
@@ -654,7 +653,7 @@ def test_reused_tool_call_id_keeps_projection_per_result_occurrence() -> None:
         "ok: true\npaths[1]: first.py",
         _canonical(second),
     ]
-    assert [message._provider_result_projection for message in tool_messages] == [
+    assert [message.provider_result_projection for message in tool_messages] == [
         "fd",
         None,
     ]
@@ -668,7 +667,7 @@ def test_after_tool_call_replacement_bypasses_projection(tmp_path: Path) -> None
         "exit_code": 0,
     }
 
-    class RecordingProvider(Provider):
+    class RecordingProvider(ProviderDefaults):
         max_images_per_message = None
         supports_image_inputs = False
 
@@ -728,10 +727,11 @@ def test_builtin_subclass_does_not_inherit_projection_implicitly(
     class CustomFdTool(FdTool):
         execute_in_process = True
 
+        @override
         def execute(self) -> dict[str, object]:
             return dict(custom_result)
 
-    class RecordingProvider(Provider):
+    class RecordingProvider(ProviderDefaults):
         max_images_per_message = None
         supports_image_inputs = False
 
@@ -774,7 +774,7 @@ def test_builtin_subclass_does_not_inherit_projection_implicitly(
 
 
 def test_fork_and_promotion_preserve_projection_provenance() -> None:
-    class DoneProvider(Provider):
+    class DoneProvider(ProviderDefaults):
         max_images_per_message = None
         supports_image_inputs = False
 
@@ -804,13 +804,13 @@ def test_fork_and_promotion_preserve_projection_provenance() -> None:
         forked_tool = next(
             message for message in forked._context.messages if message.role == "tool"
         )
-        assert forked_tool._provider_result_projection == "fd"
+        assert forked_tool.provider_result_projection == "fd"
         promote_runtime_fork(agent, forked)
         assert agent._context is not None
         promoted_tool = next(
             message for message in agent._context.messages if message.role == "tool"
         )
-        assert promoted_tool._provider_result_projection == "fd"
+        assert promoted_tool.provider_result_projection == "fd"
         assert agent.context_manager.messages_for_provider(agent._context)[
             -1
         ].content == ("ok: true\npaths[1]: a.py")

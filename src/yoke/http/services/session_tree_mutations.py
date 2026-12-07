@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 from yoke.http.errors import ApiError
@@ -13,9 +13,9 @@ from yoke.http.models.session import (
     TreeNavigateRequest,
     TreeNavigateResponse,
 )
-from yoke.http.services.session_catalog import SessionCatalog
 from yoke.http.reads.cursors import revision_from_timestamp
 from yoke.http.reads.model import SessionReadModel
+from yoke.http.services.session_catalog import SessionCatalog
 from yoke.session import SessionRecord, SessionTreeConflict
 
 
@@ -78,7 +78,7 @@ class SessionTreeMutations:
         )
 
     @contextmanager
-    def tree_conflicts(self, session_id: str, expected: int) -> Iterator[None]:
+    def tree_conflicts(self, session_id: str, expected: int) -> Generator[None]:
         """Report a concurrent tree change caught by the store as a 409."""
         try:
             yield

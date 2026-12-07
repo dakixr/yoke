@@ -8,17 +8,17 @@ import hashlib
 import io
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from PIL import Image
 
 from yoke.mcp_server.config import MCPServerConfig
-from yoke.mcp_server.results.encoding import encode
 from yoke.mcp_server.results.store import ResultStore
 from yoke.mcp_server.server import create_service
 from yoke.mcp_server.transfers.files import FileTransfers, ImportFiles, download
 
-from .helpers import memory_client, structured
+from .helpers import encode, memory_client, structured
 
 
 def test_binary_chunks_retry_digest_and_create_only(tmp_path: Path) -> None:
@@ -152,20 +152,27 @@ def test_native_images_preserve_bytes_and_reject_mime_mismatch() -> None:
     assert encoded.content[1].type == "image"
     assert encoded.content[1].data == data
     assert data not in json.dumps(encoded.structured_content)
-    result["content"][0]["mimeType"] = "image/jpeg"  # type: ignore[index]
+    result["content"][0]["mimeType"] = "image/jpeg"
     with pytest.raises(ValueError, match="MIME"):
         encode(result, store)
 
 
+def handle(stored: dict[str, object]) -> str:
+    ref = stored["result_ref"]
+    assert isinstance(ref, str)
+    return ref
+
+
 def test_result_store_expiry_ownership_and_capacity() -> None:
     store = ResultStore(max_bytes=100, ttl=30)
-    ref = store.put({"value": 1}, owner="alice")["result_ref"]
+    ref = handle(store.put({"value": 1}, owner="alice"))
     with pytest.raises(ValueError, match="Unknown"):
         store.read(ref, owner="bob")
-    assert json.loads(store.read(ref, owner="alice")["content"]) == {"value": 1}
+    page: dict[str, Any] = store.read(ref, owner="alice")
+    assert json.loads(page["content"]) == {"value": 1}
     with pytest.raises(ValueError, match="budget"):
         store.put({"large": "x" * 100})
     expired = ResultStore(ttl=0)
-    ref = expired.put({"value": 1})["result_ref"]
+    ref = handle(expired.put({"value": 1}))
     with pytest.raises(ValueError, match="expired"):
         expired.read(ref)

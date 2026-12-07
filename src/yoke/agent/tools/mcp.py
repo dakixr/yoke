@@ -1,29 +1,22 @@
 """Model-facing low-context MCP tools."""
 
-# ruff: noqa: E501
-
 from __future__ import annotations
 
-from collections.abc import Mapping
-from collections.abc import Sequence
-
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from threading import Lock
-from typing import Any
-from typing import Protocol
-from typing import TYPE_CHECKING
-from typing import cast
+from typing import TYPE_CHECKING, Annotated, Protocol, cast, override
 
-from pydantic import Field
+from pydantic import Field, WithJsonSchema
 
+from yoke._json import JsonObject
 from yoke.agent.models import Message
-from yoke.agent.tools.base import LocalTool
+from yoke.agent.tools.base import Closeable, LocalTool
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from yoke.mcp.config import McpServerConfig
-    from yoke.mcp.config import McpSessionPolicy
+    from yoke.mcp.config import McpServerConfig, McpSessionPolicy
 
 
 class McpToolManager(Protocol):
@@ -42,7 +35,7 @@ class McpToolManager(Protocol):
         *,
         server: str,
         tool: str,
-        arguments: dict[str, Any],
+        arguments: JsonObject,
         cancel_requested: Callable[[], bool],
     ) -> dict[str, object]: ...
 
@@ -96,7 +89,7 @@ class LazyMcpManager:
         *,
         server: str,
         tool: str,
-        arguments: dict[str, Any],
+        arguments: JsonObject,
         cancel_requested: Callable[[], bool],
     ) -> dict[str, object]:
         return self._manager().call_tool(
@@ -161,6 +154,7 @@ class McpInspectTool(LocalTool):
         message = self.binding_value("mcp_catalog_instruction")
         return message if isinstance(message, Message) else None
 
+    @override
     def execute(self) -> dict[str, object]:
         """Return compact MCP server/tool metadata."""
         return self._manager().inspect(
@@ -175,7 +169,8 @@ class McpInspectTool(LocalTool):
             raise RuntimeError("MCP manager is not configured")
         return cast(McpToolManager, manager)
 
-    def owned_resources(self) -> tuple[object, ...]:
+    @override
+    def owned_resources(self) -> tuple[Closeable, ...]:
         """Return the shared MCP manager owned by this tool registration."""
         return (self._manager(),)
 
@@ -192,11 +187,18 @@ class McpCallTool(LocalTool):
 
     server: str = Field(description="Configured MCP server name.", min_length=1)
     tool: str = Field(description="MCP tool name on that server.", min_length=1)
-    arguments: dict[str, Any] = Field(
+    # Pin the schema models have always seen: a free-form object, no JSON $defs.
+    arguments: Annotated[
+        JsonObject,
+        WithJsonSchema(
+            {"additionalProperties": True, "title": "Arguments", "type": "object"}
+        ),
+    ] = Field(
         default_factory=dict,
         description="JSON object of arguments to pass to the MCP tool.",
     )
 
+    @override
     def execute(self) -> dict[str, object]:
         """Call the selected MCP tool."""
         return self._manager().call_tool(
@@ -212,7 +214,8 @@ class McpCallTool(LocalTool):
             raise RuntimeError("MCP manager is not configured")
         return cast(McpToolManager, manager)
 
-    def owned_resources(self) -> tuple[object, ...]:
+    @override
+    def owned_resources(self) -> tuple[Closeable, ...]:
         """Return the shared MCP manager owned by this tool registration."""
         return (self._manager(),)
 

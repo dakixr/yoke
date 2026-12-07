@@ -17,6 +17,7 @@ from yoke.http.models.prompt import PromptInput
 from yoke.session.admissions import AdmissionRecord
 
 if TYPE_CHECKING:
+    from yoke.ai.providers.base import Provider
     from yoke.http.services.pending_input_service import PendingInputService
     from yoke.http.services.prompt_admission import PromptAdmissionService
     from yoke.session import SessionRecord
@@ -122,7 +123,7 @@ def user_message(
     return message
 
 
-def validate_execution_images(admission: AdmissionRecord, provider: object) -> None:
+def validate_execution_images(admission: AdmissionRecord, provider: Provider) -> None:
     """Reject newly attached images if selection changed after ACP validation."""
     from yoke.agent.multimodal import provider_supports_image_inputs
 

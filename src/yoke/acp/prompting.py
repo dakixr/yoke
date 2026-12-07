@@ -5,22 +5,27 @@ from __future__ import annotations
 import base64
 import binascii
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
 
 from acp import RequestError
+from pydantic import BaseModel
 
-from yoke.agent.attachments import IMAGE_MIMES
-from yoke.agent.attachments import MAX_ATTACHMENT_BYTES
-from yoke.agent.attachments import MAX_ATTACHMENTS
-from yoke.agent.attachments import attachment_mime
-from yoke.agent.attachments import attachment_name
-from yoke.agent.attachments import validate_attachment
+from yoke._json import is_mapping
+from yoke.agent.attachments import (
+    IMAGE_MIMES,
+    MAX_ATTACHMENT_BYTES,
+    MAX_ATTACHMENTS,
+    attachment_mime,
+    attachment_name,
+    validate_attachment,
+)
 
 # Leave room for JSON escaping, metadata and the RPC envelope below ACP's 50 MiB.
 MAX_INLINE_BYTES = 32 * 1024 * 1024
 MAX_PROMPT_JSON_BYTES = 48 * 1024 * 1024
+
+type HistoryUpdate = Callable[[str, dict[str, object]], Awaitable[None]]
 
 
 @dataclass(frozen=True)
@@ -38,7 +43,7 @@ class DecodedPrompt:
 
 
 def decode_prompt(
-    blocks: list[Any], meta: dict[str, Any], *, images: bool
+    blocks: Sequence[object], meta: Mapping[str, object], *, images: bool
 ) -> DecodedPrompt:
     """Validate the entire input before uploads or model-visible admission."""
     try:
@@ -49,9 +54,9 @@ def decode_prompt(
             if blocks:
                 raise ValueError("Continuation requires prompt:[]")
             return DecodedPrompt("", [], True)
-        values = [
+        values: list[object] = [
             block.model_dump(mode="json", by_alias=True, exclude_none=True)
-            if hasattr(block, "model_dump")
+            if isinstance(block, BaseModel)
             else block
             for block in blocks
         ]
@@ -68,13 +73,13 @@ def decode_prompt(
 
 
 def _decode_blocks(
-    values: list[Any], *, images: bool
+    values: Sequence[object], *, images: bool
 ) -> tuple[str, list[InlineAttachment]]:
     text: list[str] = []
     attachments: list[InlineAttachment] = []
     total = 0
     for block in values:
-        if not isinstance(block, dict):
+        if not is_mapping(block):
             raise ValueError("Invalid ACP content block")
         if block.get("type") == "text":
             value = block.get("text")
@@ -93,7 +98,7 @@ def _decode_blocks(
 
 
 def _decode_attachment(
-    block: dict[str, Any], *, images: bool, count: int
+    block: Mapping[str, object], *, images: bool, count: int
 ) -> tuple[InlineAttachment, int]:
     kind = block.get("type")
     if kind not in {"image", "resource"}:
@@ -101,23 +106,27 @@ def _decode_attachment(
     if count >= MAX_ATTACHMENTS:
         raise ValueError("Prompt accepts at most 20 attachments")
     resource = block if kind == "image" else block.get("resource")
-    if not isinstance(resource, dict):
+    if not is_mapping(resource):
         raise ValueError("Invalid embedded resource")
-    mime = attachment_mime(resource.get("mimeType", "application/octet-stream"))
+    raw_mime = resource.get("mimeType", "application/octet-stream")
+    if not isinstance(raw_mime, str):
+        raise ValueError("Invalid attachment MIME type")
+    mime = attachment_mime(raw_mime)
     if kind == "image" and not mime.startswith("image/"):
         raise ValueError("Image block requires an image MIME type")
     if mime.startswith("image/") and not images:
         raise ValueError("Selected model does not support image inputs")
     data = _decode_attachment_data(kind, resource)
     validate_attachment(data, mime)
-    metadata = block.get("_meta") or {}
+    raw_meta = block.get("_meta")
+    metadata = raw_meta if isinstance(raw_meta, Mapping) else {}
     name = metadata.get("yokeAttachmentName", "attachment" + IMAGE_MIMES.get(mime, ""))
     if not isinstance(name, str):
         raise ValueError("Invalid attachment name")
     return InlineAttachment(attachment_name(name), mime, data), len(data)
 
 
-def _decode_attachment_data(kind: object, resource: dict[str, Any]) -> bytes:
+def _decode_attachment_data(kind: object, resource: Mapping[str, object]) -> bytes:
     if kind == "resource" and "text" in resource:
         if "blob" in resource or not isinstance(resource["text"], str):
             raise ValueError("Ambiguous or invalid embedded resource")
@@ -130,12 +139,13 @@ def _decode_attachment_data(kind: object, resource: dict[str, Any]) -> bytes:
     return base64.b64decode(encoded, validate=True)
 
 
-def history_content(block: dict[str, Any]) -> dict[str, Any]:
+def history_content(block: Mapping[str, object]) -> dict[str, object]:
     """Project persisted image snapshots back to standard ACP content."""
-    if block["type"] == "text":
-        return block
-    if block["type"] == "image":
-        uri = block.get("uri") or ""
+    if block.get("type") == "text":
+        return dict(block)
+    if block.get("type") == "image":
+        raw_uri = block.get("uri")
+        uri = raw_uri if isinstance(raw_uri, str) else ""
         if uri.startswith("data:") and ";base64," in uri:
             mime, data = uri[5:].split(";base64,", 1)
             return {
@@ -149,17 +159,21 @@ def history_content(block: dict[str, Any]) -> dict[str, Any]:
 
 async def replay_history(
     session_id: str,
-    messages: list[dict[str, Any]],
-    update: Callable[[str, dict[str, Any]], Awaitable[None]],
+    messages: Sequence[Mapping[str, object]],
+    update: HistoryUpdate,
 ) -> None:
     """Replay saved chat content independently of the live observation roster."""
     for message in messages:
-        if message["type"] not in ("user", "assistant"):
+        msg_type = message.get("type")
+        if msg_type not in ("user", "assistant"):
             continue
-        kind = (
-            "user_message_chunk" if message["type"] == "user" else "agent_message_chunk"
-        )
-        for block in message["content"]:
+        kind = "user_message_chunk" if msg_type == "user" else "agent_message_chunk"
+        raw_content = message.get("content")
+        if not isinstance(raw_content, list):
+            continue
+        for block in raw_content:
+            if not is_mapping(block):
+                continue
             await update(
                 session_id,
                 {

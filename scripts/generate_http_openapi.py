@@ -6,9 +6,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from yoke.http.app import HttpAppSettings
-from yoke.http.app import create_app
-
+from yoke.http.app import HttpAppSettings, create_app
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "tests" / "yoke" / "http" / "golden" / "openapi.json"

@@ -2,26 +2,30 @@
 
 from __future__ import annotations
 
-from yoke.cli.list_cursor import ListCursor
-
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from prompt_toolkit.formatted_text.base import StyleAndTextTuples
 
 from yoke.agent.models import ConversationEntry
+from yoke.cli.list_cursor import ListCursor
 from yoke.cli.render import truncate_cli_text
-from yoke.cli.runtime.selector.ui import selector_page_step
-from yoke.cli.runtime.selector.ui import selector_terminal_size
+from yoke.cli.runtime.selector.ui import selector_page_step, selector_terminal_size
 from yoke.cli.runtime.terminal_output_gate import (
     suppress_terminal_output_for_fullscreen,
 )
-from yoke.cli.runtime.tree_view import TreeFilterMode
-from yoke.cli.runtime.tree_view import TreeNode
-from yoke.cli.runtime.tree_view import TreeRow
-from yoke.cli.runtime.tree_view import default_folded_tree_ids
-from yoke.cli.runtime.tree_view import flatten_tree_rows
+from yoke.cli.runtime.tree_view import (
+    TreeFilterMode,
+    TreeNode,
+    TreeRow,
+    default_folded_tree_ids,
+    flatten_tree_rows,
+)
+
+if TYPE_CHECKING:
+    from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
 
 FILTER_MODES: tuple[TreeFilterMode, ...] = (
     "default",
@@ -54,39 +58,86 @@ class TreeSelectorResult:
     entry_id: str | None = None
 
 
-def select_tree_entry_interactive(  # noqa: C901
+def select_tree_entry_interactive(
     roots: Sequence[TreeNode],
     *,
     current_leaf_id: str | None,
     initial_selected_id: str | None = None,
 ) -> TreeSelectorResult | None:
     """Open a keyboard-driven tree selector."""
-    from prompt_toolkit.application import Application
-    from prompt_toolkit.keys import Keys
-    from prompt_toolkit.key_binding import KeyBindings
-    from prompt_toolkit.layout import Layout
-    from prompt_toolkit.layout.containers import Window
-    from prompt_toolkit.layout.controls import FormattedTextControl
+    return _TreeSelector(
+        roots,
+        current_leaf_id=current_leaf_id,
+        initial_selected_id=initial_selected_id,
+    ).run()
 
-    cursor = ListCursor()
-    search = ""
-    filter_mode: TreeFilterMode = "default"
-    folded_ids = default_folded_tree_ids(roots)
-    rows: list[TreeRow] = []
 
-    def rebuild_rows() -> None:
-        nonlocal rows
-        rows = flatten_tree_rows(
-            list(roots),
-            current_leaf_id=current_leaf_id,
-            filter_mode=filter_mode,
-            search=search,
-            folded_ids=set() if search else folded_ids,
+type _KeyHandler = Callable[[KeyPressEvent], None]
+
+
+class _TreeSelector:
+    """Own the cursor, filter, search, and fold state of one tree selector."""
+
+    def __init__(
+        self,
+        roots: Sequence[TreeNode],
+        *,
+        current_leaf_id: str | None,
+        initial_selected_id: str | None,
+    ) -> None:
+        self._roots = roots
+        self._current_leaf_id = current_leaf_id
+        self._initial_selected_id = initial_selected_id
+        self._cursor = ListCursor()
+        self._search = ""
+        self._filter_mode: TreeFilterMode = "default"
+        self._folded_ids = default_folded_tree_ids(roots)
+        self._rows: list[TreeRow] = []
+        self._rebuild_rows()
+
+    def run(self) -> TreeSelectorResult | None:
+        """Run the fullscreen selector and return the chosen action."""
+        from prompt_toolkit.application import Application
+        from prompt_toolkit.key_binding import KeyBindings
+        from prompt_toolkit.layout import Layout
+        from prompt_toolkit.layout.containers import Window
+        from prompt_toolkit.layout.controls import FormattedTextControl
+
+        key_bindings = KeyBindings()
+        self._bind(key_bindings)
+        control = FormattedTextControl(self._formatted_rows, focusable=True)
+        app: Application[TreeSelectorResult | None] = Application(
+            layout=Layout(
+                Window(
+                    content=control,
+                    always_hide_cursor=True,
+                    wrap_lines=False,
+                )
+            ),
+            key_bindings=key_bindings,
+            full_screen=True,
+            mouse_support=False,
+        )
+        with (
+            suppress(EOFError, KeyboardInterrupt),
+            suppress_terminal_output_for_fullscreen(),
+        ):
+            return app.run()
+        return None
+
+    def _rebuild_rows(self) -> None:
+        cursor = self._cursor
+        self._rows = rows = flatten_tree_rows(
+            list(self._roots),
+            current_leaf_id=self._current_leaf_id,
+            filter_mode=self._filter_mode,
+            search=self._search,
+            folded_ids=set() if self._search else self._folded_ids,
         )
         if not rows:
             cursor.index = 0
             return
-        wanted_id = initial_selected_id or current_leaf_id
+        wanted_id = self._initial_selected_id or self._current_leaf_id
         if wanted_id and cursor.index == 0:
             for index, row in enumerate(rows):
                 if row.entry.id == wanted_id:
@@ -94,15 +145,15 @@ def select_tree_entry_interactive(  # noqa: C901
                     break
         cursor.select(cursor.index, len(rows))
 
-    rebuild_rows()
-
-    def formatted_rows() -> StyleAndTextTuples:
+    def _formatted_rows(self) -> StyleAndTextTuples:
+        cursor = self._cursor
+        rows = self._rows
         terminal_columns, terminal_rows = selector_terminal_size()
         body_rows = max(4, terminal_rows - 5)
         visible = rows[cursor.viewport(len(rows), body_rows)]
         title = "Session Tree"
         subtitle = (
-            f"filter={filter_mode} search={search or '∅'}  "
+            f"filter={self._filter_mode} search={self._search or '∅'}  "
             "enter select · f filter · l label · space fold · esc cancel"
         )
         fragments: StyleAndTextTuples = []
@@ -140,125 +191,107 @@ def select_tree_entry_interactive(  # noqa: C901
         fragments.append(("", footer))
         return fragments
 
-    key_bindings = KeyBindings()
-    app: Application[TreeSelectorResult | None]
+    def _bind(self, key_bindings: KeyBindings) -> None:
+        """Register every tree selector key in its established order."""
+        from prompt_toolkit.keys import Keys
 
-    @key_bindings.add("down")
-    @key_bindings.add("j")
-    def _down(event) -> None:
-        if rows:
-            cursor.move(1, len(rows))
+        handlers: tuple[tuple[tuple[str, ...], _KeyHandler], ...] = (
+            (("j", "down"), self._down),
+            (("k", "up"), self._up),
+            (("pagedown",), self._page_down),
+            (("pageup",), self._page_up),
+            (("home",), self._home),
+            (("end",), self._end),
+            (("enter",), self._accept),
+            (("l",), self._label),
+            ((" ",), self._fold),
+            (("f",), self._filter),
+            (("c-h", "backspace"), self._backspace),
+            (("escape", "c-c"), self._cancel),
+            ((Keys.Any,), self._search_text),
+        )
+        for keys, handler in handlers:
+            for key in keys:
+                key_bindings.add(key)(handler)
+
+    def _down(self, event: KeyPressEvent) -> None:
+        if self._rows:
+            self._cursor.move(1, len(self._rows))
         event.app.invalidate()
 
-    @key_bindings.add("up")
-    @key_bindings.add("k")
-    def _up(event) -> None:
-        cursor.move(-1, len(rows))
+    def _up(self, event: KeyPressEvent) -> None:
+        self._cursor.move(-1, len(self._rows))
         event.app.invalidate()
 
-    @key_bindings.add("pagedown")
-    def _page_down(event) -> None:
-        if rows:
-            cursor.move(selector_page_step(), len(rows))
+    def _page_down(self, event: KeyPressEvent) -> None:
+        if self._rows:
+            self._cursor.move(selector_page_step(), len(self._rows))
         event.app.invalidate()
 
-    @key_bindings.add("pageup")
-    def _page_up(event) -> None:
-        cursor.move(-selector_page_step(), len(rows))
+    def _page_up(self, event: KeyPressEvent) -> None:
+        self._cursor.move(-selector_page_step(), len(self._rows))
         event.app.invalidate()
 
-    @key_bindings.add("home")
-    def _home(event) -> None:
-        cursor.index = 0
+    def _home(self, event: KeyPressEvent) -> None:
+        self._cursor.index = 0
         event.app.invalidate()
 
-    @key_bindings.add("end")
-    def _end(event) -> None:
-        if rows:
-            cursor.end(len(rows))
+    def _end(self, event: KeyPressEvent) -> None:
+        if self._rows:
+            self._cursor.end(len(self._rows))
         event.app.invalidate()
 
-    @key_bindings.add("enter")
-    def _accept(event) -> None:
-        if rows:
+    def _accept(self, event: KeyPressEvent) -> None:
+        if self._rows:
             event.app.exit(
                 result=TreeSelectorResult(
                     "select",
-                    rows[cursor.index].entry.id,
+                    self._rows[self._cursor.index].entry.id,
                 )
             )
 
-    @key_bindings.add("l")
-    def _label(event) -> None:
-        if rows:
+    def _label(self, event: KeyPressEvent) -> None:
+        if self._rows:
             event.app.exit(
                 result=TreeSelectorResult(
                     "label",
-                    rows[cursor.index].entry.id,
+                    self._rows[self._cursor.index].entry.id,
                 )
             )
 
-    @key_bindings.add(" ")
-    def _fold(event) -> None:
-        if rows:
-            entry_id = rows[cursor.index].entry.id
-            if entry_id in folded_ids:
-                folded_ids.remove(entry_id)
+    def _fold(self, event: KeyPressEvent) -> None:
+        if self._rows:
+            entry_id = self._rows[self._cursor.index].entry.id
+            if entry_id in self._folded_ids:
+                self._folded_ids.remove(entry_id)
             else:
-                folded_ids.add(entry_id)
-            rebuild_rows()
+                self._folded_ids.add(entry_id)
+            self._rebuild_rows()
         event.app.invalidate()
 
-    @key_bindings.add("f")
-    def _filter(event) -> None:
-        nonlocal filter_mode
-        index = FILTER_MODES.index(filter_mode)
-        filter_mode = FILTER_MODES[(index + 1) % len(FILTER_MODES)]
-        cursor.index = 0
-        rebuild_rows()
+    def _filter(self, event: KeyPressEvent) -> None:
+        index = FILTER_MODES.index(self._filter_mode)
+        self._filter_mode = FILTER_MODES[(index + 1) % len(FILTER_MODES)]
+        self._cursor.index = 0
+        self._rebuild_rows()
         event.app.invalidate()
 
-    @key_bindings.add("backspace")
-    @key_bindings.add("c-h")
-    def _backspace(event) -> None:
-        nonlocal search
-        search = search[:-1]
-        cursor.index = 0
-        rebuild_rows()
+    def _backspace(self, event: KeyPressEvent) -> None:
+        self._search = self._search[:-1]
+        self._cursor.index = 0
+        self._rebuild_rows()
         event.app.invalidate()
 
-    @key_bindings.add("c-c")
-    @key_bindings.add("escape")
-    def _cancel(event) -> None:
+    def _cancel(self, event: KeyPressEvent) -> None:
         event.app.exit(result=None)
 
-    @key_bindings.add(Keys.Any)
-    def _search(event) -> None:
-        nonlocal search
+    def _search_text(self, event: KeyPressEvent) -> None:
         data = event.data
         if data and data.isprintable():
-            search += data
-            cursor.index = 0
-            rebuild_rows()
+            self._search += data
+            self._cursor.index = 0
+            self._rebuild_rows()
             event.app.invalidate()
-
-    control = FormattedTextControl(formatted_rows, focusable=True)
-    app = Application(
-        layout=Layout(
-            Window(
-                content=control,
-                always_hide_cursor=True,
-                wrap_lines=False,
-            )
-        ),
-        key_bindings=key_bindings,
-        full_screen=True,
-        mouse_support=False,
-    )
-    with suppress(EOFError, KeyboardInterrupt):
-        with suppress_terminal_output_for_fullscreen():
-            return app.run()
-    return None
 
 
 def prompt_tree_label(default: str | None = None) -> str | None:

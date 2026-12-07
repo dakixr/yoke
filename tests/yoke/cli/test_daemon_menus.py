@@ -6,13 +6,40 @@ import json
 from pathlib import Path
 
 import pytest
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
 
 from yoke.cli.interactive import mcp_menu, tools_menu
 from yoke.cli.render import build_console
+from yoke.cli.runtime.selector.ui import (
+    SelectorTableColumns,
+    TableSelectorOptions,
+    select_table_item_interactive,
+)
 from yoke.mcp.manager import McpManager, McpToolInfo
 
 from .support import CaptureStream
-from .terminal_daemon_support import TerminalDaemon, terminal as terminal
+from .terminal_daemon_support import TerminalDaemon
+from .terminal_daemon_support import terminal as terminal
+
+
+def test_table_selector_navigates_filtered_rows() -> None:
+    with (
+        create_pipe_input() as pipe,
+        create_app_session(input=pipe, output=DummyOutput()),
+    ):
+        pipe.send_text("/alpha\r\x1b[B\r\x03")
+        selected = select_table_item_interactive(
+            ["alpha-one", "alpha-two", "other"],
+            title="Test",
+            columns=SelectorTableColumns(headers=("Item",), widths=(15,)),
+            render_row=lambda item, *_: item,
+            footer="Enter to select",
+            options=TableSelectorOptions(filter_item=lambda item, query: query in item),
+        )
+
+    assert selected == "alpha-two"
 
 
 @pytest.mark.parametrize("scope", ["session", "root", "global"])

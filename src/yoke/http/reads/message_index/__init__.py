@@ -6,8 +6,8 @@ is no index state, sidecar, cache or background warming.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import wraps
-from typing import Callable
 
 from yoke.agent.models import ConversationEntry, Message
 from yoke.http.reads.message_index.models import (
@@ -18,7 +18,7 @@ from yoke.http.reads.message_index.models import (
     TreeIndexPage,
 )
 from yoke.http.reads.queries import SessionQueries
-from yoke.session import SessionStore
+from yoke.session import SessionRecord, SessionStore
 
 
 def _snapshot[**P, R](method: Callable[P, R]) -> Callable[P, R]:
@@ -39,12 +39,9 @@ class SessionMessageIndex:
         self.store = store
         self.queries = SessionQueries(store)
 
-    def ensure(self, session_id: str):  # noqa: ANN201
+    def ensure(self, session_id: str) -> SessionRecord | None:
         """Return session metadata. Kept for runtime integration compatibility."""
         return self.store.summary_record(session_id)
-
-    def warm_async(self, session_id: str) -> None:
-        """Compatibility hook; SQL reads need no warming."""
 
     def close(self) -> None:
         """Compatibility hook; this query facade owns no resources."""
@@ -270,7 +267,7 @@ class SessionMessageIndex:
         current = [i for i, _ in self.queries.path(session_id, summary.leaf_id)]
         selected = [i for i, _ in self.queries.path(session_id, target_id)]
         common = 0
-        for old, new in zip(current, selected):
+        for old, new in zip(current, selected, strict=False):
             if old != new:
                 break
             common += 1

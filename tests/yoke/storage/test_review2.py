@@ -60,7 +60,7 @@ def test_corrupt_child_isolated_from_compaction_and_other_reads(
     assert [entry.id for entry in store.list_index_entries()] == ["broken"]
     good = saved.conversation_entries[1]
     assert store.read_entries("broken", [good.id]) == [good]
-    with pytest.raises(ValueError, match="broken.*Missing or corrupt image blob"):
+    with pytest.raises(ValueError, match=r"broken.*Missing or corrupt image blob"):
         store.read_entries("broken", [saved.conversation_entries[0].id])
     checked = runner.invoke(db_app, ["check"])
     assert checked.exit_code == 1

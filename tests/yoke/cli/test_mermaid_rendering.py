@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import re
 from collections.abc import Callable
+from typing import override
 
 import pytest
 from rich.console import Console
@@ -21,6 +22,7 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
 class _PlainStream(io.StringIO):
+    @override
     def isatty(self) -> bool:
         return False
 

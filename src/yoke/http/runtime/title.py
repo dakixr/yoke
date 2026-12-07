@@ -103,7 +103,7 @@ class SessionTitleAutomation:
                 environment,
                 surface,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 - title generation is best effort; the prompt fallback title is used
             LOGGER.warning("Automatic session title generation failed: %s", exc)
 
         title = generated or fallback_session_title(admission.prompt)

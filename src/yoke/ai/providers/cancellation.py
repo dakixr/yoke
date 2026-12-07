@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 
 from yoke.ai.providers.base import ProviderCancelledError
@@ -16,7 +16,7 @@ def cancellation_watcher(
     *,
     rebuild: Callable[[], None] | None = None,
     repeat: bool = False,
-) -> Iterator[None]:
+) -> Generator[None]:
     """Abort on cancellation, then optionally rebuild after the request unwinds.
 
     A repeating abort supports lazy clients that can be recreated during retries.

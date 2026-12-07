@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 from typing import Literal
 
 from yoke.http.errors import ApiError
 from yoke.http.models.common import LocationInfo
-from yoke.http.models.filesystem import FileEntry
-from yoke.http.models.filesystem import FileListResponse
+from yoke.http.models.filesystem import FileEntry, FileListResponse
 from yoke.http.services.path_policy import PathPolicy
 
 
@@ -97,10 +97,8 @@ class FilesystemService:
                     continue
                 size: int | None = None
                 if entry_type == "file":
-                    try:
+                    with contextlib.suppress(OSError):
                         size = path.stat().st_size
-                    except OSError:
-                        pass
                 results.append(
                     FileEntry(
                         name=name,

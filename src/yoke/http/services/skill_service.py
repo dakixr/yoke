@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from yoke.agent.skills import load_skill_registry
+from yoke.agent.skills import SkillSpec, load_skill_registry
 from yoke.agent.skills.paths import default_skill_dirs
 from yoke.http.errors import session_not_found
 from yoke.http.models.common import LocationInfo
@@ -14,7 +14,7 @@ from yoke.http.models.skill import (
     SkillInfo,
     SkillListResponse,
 )
-from yoke.session import SessionStore
+from yoke.session import SessionRecord, SessionStore
 from yoke.session.workspace import require_session_workspace, require_workspace
 
 
@@ -70,14 +70,14 @@ class SkillService:
             data=SessionSkillData(active=active, available=available)
         )
 
-    def _require_record(self, session_id: str):  # noqa: ANN202
+    def _require_record(self, session_id: str) -> SessionRecord:
         record = self.store.summary_record(session_id)
         if record is None:
             raise session_not_found()
         return record
 
 
-def _skill_info(spec, *, active: bool) -> SkillInfo:  # noqa: ANN001
+def _skill_info(spec: SkillSpec, *, active: bool) -> SkillInfo:
     return SkillInfo(
         name=spec.name,
         description=spec.description,

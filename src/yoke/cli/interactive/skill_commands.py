@@ -5,9 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from yoke.agent.models import Message
-from yoke.cli.backend.daemon import DaemonSessionBackend
+from yoke.cli.backend.daemon import DaemonActiveSession, DaemonSessionBackend
 from yoke.cli.render.base import Console
-from yoke.cli.backend.daemon import DaemonActiveSession
 
 
 def is_skill_command(command: str) -> bool:
@@ -19,7 +18,7 @@ def is_skill_command(command: str) -> bool:
 def handle_skill_load(
     command: str,
     agent: DaemonSessionBackend,
-    active_session: DaemonActiveSession,
+    _active_session: DaemonActiveSession,
     messages: list[Message],
     console: Console,
     *,

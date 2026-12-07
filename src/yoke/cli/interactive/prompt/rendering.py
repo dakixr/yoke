@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
-from threading import Thread
-from typing import cast
+from datetime import UTC, datetime
+from threading import Lock, Thread
 
 from yoke.agent.models import Message
 from yoke.cli.image_input import format_attachment_lines
 from yoke.cli.interactive.common import PendingPrompt, PromptCliState, session_busy
-from yoke.cli.interactive.renderer import format_bottom_toolbar
 from yoke.cli.interactive.seeding import seed_session
+from yoke.cli.interactive.toolbar import ToolbarState, format_bottom_toolbar
 from yoke.cli.render import print_version_banner
+from yoke.cli.render.base import Console
 
 
 def initialize_prompt_toolkit_session(
@@ -20,7 +22,7 @@ def initialize_prompt_toolkit_session(
     replay_session: bool,
     replay_messages: list[Message] | None,
     replay_notice: str | None,
-    scrollback_console,
+    scrollback_console: Console,
     start_turn: Callable[..., Thread],
 ) -> None:
     """Print the version banner and seed the session when needed."""
@@ -35,10 +37,16 @@ def initialize_prompt_toolkit_session(
     )
 
 
+def _resolve_text(value: Callable[[], str | None] | str | None) -> str | None:
+    if value is None or isinstance(value, str):
+        return value
+    return value()
+
+
 def build_prompt_toolbar(
     *,
     state: PromptCliState,
-    state_lock,
+    state_lock: Lock,
     provider_model_text: Callable[[], str | None] | str | None,
     spinner_frames: tuple[str, ...],
     root_label: str,
@@ -48,98 +56,90 @@ def build_prompt_toolbar(
 
     def get_bottom_toolbar() -> list[tuple[str, str]]:
         with state_lock:
-            stop_pending = bool(
-                state.active_stop_request and state.active_stop_request.is_set()
+            toolbar = _snapshot_toolbar(
+                state,
+                spinner_frames=spinner_frames,
+                provider_model=_resolve_text(provider_model_text),
+                session_title=_resolve_text(session_title_text),
+                root_label=root_label,
             )
-            active = session_busy(state)
-            view = state.view
-            queued_prompts = (
-                [
-                    PendingPrompt(
-                        item.prompt,
-                        id=item.id,
-                        paused=item.phase == "paused",
-                        pause_cause=item.pause_cause,
-                        kind="steering" if item.delivery == "steer" else "queued",
-                    )
-                    for item in view.queue
-                ]
-                if view is not None
-                else list(state.pending_prompts)
-            )
-            pending_images = list(state.pending_images)
-            current_status = state.status_message
-            if view is not None:
-                stop_pending = view.runtime.state == "stopping"
-                current_status = (
-                    f"Queue held: {view.held} · Ctrl+R to resume"
-                    if view.held
-                    else view.runtime.activity or ""
-                )
-            current_context_usage = state.context_usage_text
-            current_usage_percent = state.context_usage_percent
-            current_input_tokens = state.context_input_tokens
-            current_max_tokens = state.context_max_tokens
-            turn_start = state.turn_start_time
-            turn_tools = state.turn_tool_count
-            turn_in_tok = state.turn_input_tokens
-            turn_out_tok = state.turn_output_tokens
-            turn_reason_tok = state.turn_reasoning_tokens
-            turn_num = state.active_turn_id
-        frame = None
-        if active and not stop_pending:
-            frame = spinner_frames[state.spinner_index % len(spinner_frames)]
-            state.spinner_index += 1
-        current_provider_model_text: str | None
-        if callable(provider_model_text):
-            provider_status_getter = cast(Callable[[], str | None], provider_model_text)
-            current_provider_model_text = provider_status_getter()
-        else:
-            current_provider_model_text = provider_model_text
-        current_session_title_text: str | None
-        if callable(session_title_text):
-            session_title_getter = cast(Callable[[], str | None], session_title_text)
-            current_session_title_text = session_title_getter()
-        else:
-            current_session_title_text = session_title_text
-        elapsed = None
-        if turn_start is not None and active and not stop_pending:
-            import time
-
-            elapsed = time.monotonic() - turn_start
-        if view is not None and view.runtime.started_at and active:
-            from datetime import UTC, datetime
-
-            elapsed = max(
-                0.0,
-                (
-                    datetime.now(UTC) - datetime.fromisoformat(view.runtime.started_at)
-                ).total_seconds(),
-            )
-        return format_bottom_toolbar(
-            worker_active=active,
-            stop_pending=stop_pending,
-            status_message=current_status,
-            pending_prompts=list(queued_prompts),
-            pending_images=format_attachment_lines(pending_images),
-            context_usage=current_context_usage,
-            context_usage_percent=current_usage_percent,
-            context_input_tokens=current_input_tokens,
-            context_max_tokens=current_max_tokens,
-            provider_model=current_provider_model_text,
-            root_label=root_label,
-            session_title=current_session_title_text,
-            spinner_frame=frame,
-            columns=_current_output_columns(),
-            turn_elapsed_seconds=elapsed,
-            turn_tool_count=turn_tools,
-            turn_input_tokens=turn_in_tok,
-            turn_output_tokens=turn_out_tok,
-            turn_reasoning_tokens=turn_reason_tok,
-            turn_number=turn_num,
-        )
+        return format_bottom_toolbar(toolbar)
 
     return get_bottom_toolbar
+
+
+def _snapshot_toolbar(
+    state: PromptCliState,
+    *,
+    spinner_frames: tuple[str, ...],
+    provider_model: str | None,
+    session_title: str | None,
+    root_label: str,
+) -> ToolbarState:
+    active = session_busy(state)
+    view = state.view
+    stop_pending = bool(
+        state.active_stop_request and state.active_stop_request.is_set()
+    )
+    status = state.status_message
+    if view is not None:
+        stop_pending = view.runtime.state == "stopping"
+        status = (
+            f"Queue held: {view.held} · Ctrl+R to resume"
+            if view.held
+            else view.runtime.activity or ""
+        )
+        queued = [
+            PendingPrompt(
+                item.prompt,
+                id=item.id,
+                paused=item.phase == "paused",
+                pause_cause=item.pause_cause,
+                kind="steering" if item.delivery == "steer" else "queued",
+            )
+            for item in view.queue
+        ]
+    else:
+        queued = list(state.pending_prompts)
+
+    frame = None
+    if active and not stop_pending:
+        frame = spinner_frames[state.spinner_index % len(spinner_frames)]
+        state.spinner_index += 1
+
+    elapsed: float | None = None
+    if state.turn_start_time is not None and active and not stop_pending:
+        elapsed = time.monotonic() - state.turn_start_time
+    if view is not None and view.runtime.started_at and active:
+        elapsed = max(
+            0.0,
+            (
+                datetime.now(UTC) - datetime.fromisoformat(view.runtime.started_at)
+            ).total_seconds(),
+        )
+
+    return ToolbarState(
+        worker_active=active,
+        stop_pending=stop_pending,
+        status_message=status,
+        pending_prompts=queued,
+        pending_images=format_attachment_lines(list(state.pending_images)),
+        context_usage=state.context_usage_text,
+        context_usage_percent=state.context_usage_percent,
+        context_input_tokens=state.context_input_tokens,
+        context_max_tokens=state.context_max_tokens,
+        provider_model=provider_model,
+        root_label=root_label,
+        session_title=session_title,
+        spinner_frame=frame,
+        columns=_current_output_columns(),
+        turn_elapsed_seconds=elapsed,
+        turn_tool_count=state.turn_tool_count,
+        turn_input_tokens=state.turn_input_tokens,
+        turn_output_tokens=state.turn_output_tokens,
+        turn_reasoning_tokens=state.turn_reasoning_tokens,
+        turn_number=state.active_turn_id,
+    )
 
 
 def _current_output_columns() -> int | None:
@@ -148,6 +148,4 @@ def _current_output_columns() -> int | None:
     except ImportError:
         return None
     app = get_app_or_none()
-    if app is None:
-        return None
-    return app.output.get_size().columns
+    return app.output.get_size().columns if app is not None else None

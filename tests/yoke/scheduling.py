@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 
-
 PROCESS_GROUPS = {
     "cli/test_headless_client.py": "daemon-processes",
     "daemon/test_windows_process.py": "daemon-processes",

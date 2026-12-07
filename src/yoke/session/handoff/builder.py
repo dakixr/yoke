@@ -5,23 +5,27 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Literal
 
-from yoke.agent.models import ConversationEntry
-from yoke.agent.models import MemorySnapshot
-from yoke.agent.models import Message
-from yoke.agent.models import MessageImageURLContentPart
-from yoke.agent.models import MessageLocalImageContentPart
-from yoke.agent.models import MessageTextContentPart
+from yoke.agent.models import (
+    ConversationEntry,
+    MemorySnapshot,
+    Message,
+    MessageImageURLContentPart,
+    MessageLocalImageContentPart,
+    MessageTextContentPart,
+)
 from yoke.agent.session_tree import SessionTree
 from yoke.agent.session_tree.projections import ConversationProjection
 from yoke.session.repository.models import SessionRecord
 from yoke.session.repository.store import SessionStore
 
-from .models import DEFAULT_HANDOFF_MAX_CHARS
-from .models import SessionHandoff
-from .models import SessionHandoffImage
-from .models import SessionHandoffMessage
-from .models import SessionHandoffToolCall
-from .models import ToolDetail
+from .models import (
+    DEFAULT_HANDOFF_MAX_CHARS,
+    SessionHandoff,
+    SessionHandoffImage,
+    SessionHandoffMessage,
+    SessionHandoffToolCall,
+    ToolDetail,
+)
 from .reader import read_handoff_context_window
 from .render import render_handoff_message
 

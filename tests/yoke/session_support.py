@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from threading import RLock
 
+from yoke.agent.loop.agent import RuntimeAgent
 from yoke.agent.models import ConversationEntry, Message
 from yoke.agent.skills.models import ActiveSkill
 from yoke.agent.state import (
@@ -19,7 +20,8 @@ from yoke.cli.providers.state import (
     provider_session_state_from_values,
 )
 from yoke.session import SessionStore
-from yoke.session.repository import SessionRecord, SessionTreeIndex
+from yoke.session.interrupt import active_branch_entries
+from yoke.session.repository import SessionRecord
 
 
 @dataclass(slots=True)
@@ -32,28 +34,22 @@ class StoredSession:
     record: SessionRecord
     title: str | None = None
     save_lock: RLock = field(default_factory=RLock, repr=False)
-    tree_index: SessionTreeIndex = field(init=False, repr=False)
-
-    def __post_init__(self) -> None:
-        """Validate and index loaded topology once for this session lifetime."""
-        self.tree_index = SessionTreeIndex(
-            self.record.conversation_entries,
-            self.record.leaf_id,
-        )
 
     def active_entry_refs(self) -> list[ConversationEntry]:
         """Return a shallow active-path snapshot for internal runtime use."""
-        return list(self.tree_index.active_entry_refs())
+        return active_branch_entries(
+            self.record.conversation_entries, leaf_id=self.record.leaf_id
+        )
 
     def active_entries(self) -> list[ConversationEntry]:
         """Return defensive active-path entries for an ownership transfer."""
-        return self.tree_index.active_entries()
+        return [entry.model_copy(deep=True) for entry in self.active_entry_refs()]
 
     def messages(self) -> list[Message]:
         """Project transcript messages from the retained active path."""
         return [
             entry.message.model_copy(deep=True)
-            for entry in self.tree_index.active_entry_refs()
+            for entry in self.active_entry_refs()
             if entry.kind not in {"instruction", "memory_snapshot"}
             and entry.message is not None
         ]
@@ -65,7 +61,7 @@ def save_active_session(
     *,
     conversation_entries: list[ConversationEntry] | None = None,
     leaf_id: str | None = None,
-    agent: object | None = None,
+    agent: RuntimeAgent | None = None,
     active_skills: list[ActiveSkill] | None = None,
     skill_dirs: list[str] | None = None,
 ) -> None:
@@ -88,12 +84,12 @@ def _save_active_session_locked(
     *,
     conversation_entries: list[ConversationEntry] | None,
     leaf_id: str | None,
-    agent: object | None,
+    agent: RuntimeAgent | None,
     active_skills: list[ActiveSkill] | None,
     skill_dirs: list[str] | None,
 ) -> None:
     provider_state = (
-        capture_provider_session_state(agent)
+        capture_provider_session_state(agent.provider)
         if agent is not None
         else provider_session_state_from_values(
             provider_name=active_session.record.provider_name,
@@ -122,7 +118,6 @@ def _save_active_session_locked(
         reasoning_effort=provider_state.reasoning_effort,
         context_window_tokens=provider_state.context_window_tokens,
         existing_record=active_session.record,
-        tree_index=active_session.tree_index,
     )
 
 
@@ -131,7 +126,7 @@ def save_agent_session_state(
     state: AgentState,
     *,
     leaf_id: str | None = None,
-    agent: object | None = None,
+    agent: RuntimeAgent | None = None,
 ) -> None:
     """Write captured agent session state to storage."""
     save_active_session(
@@ -147,7 +142,7 @@ def save_agent_session_state(
 
 def persist_session_state(
     active_session: StoredSession,
-    agent: object,
+    agent: RuntimeAgent,
     messages: list[Message],
     *,
     conversation_entries: list[ConversationEntry] | None = None,
@@ -164,7 +159,7 @@ def persist_session_state(
 
 def _state_matching_transcript(
     active_session: StoredSession,
-    agent: object,
+    agent: RuntimeAgent,
     messages: list[Message],
     *,
     conversation_entries: list[ConversationEntry] | None,
@@ -192,7 +187,7 @@ def _state_matching_transcript(
 
 
 def _state_with_borrowed_conversation(
-    agent: object,
+    agent: RuntimeAgent,
     conversation_entries: list[ConversationEntry],
 ) -> AgentState:
     """Capture agent metadata while borrowing a synchronous save snapshot."""

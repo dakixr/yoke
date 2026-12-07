@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import subprocess
+from pathlib import Path
 from typing import cast
 
 import pytest
 
-from yoke.agent.tools.command_process.process import _ManagedCommandProcess
-from yoke.agent.tools.command_process import CommandProcessManager
-from yoke.agent.tools.command_process import lifecycle
-
+from yoke.agent.tools.command_process import CommandProcessManager, lifecycle
+from yoke.agent.tools.command_process.process import ManagedCommandProcess
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="POSIX process-group test")
 
@@ -33,7 +31,7 @@ def test_terminate_all_attempts_every_process_and_close_retries() -> None:
     second = FakeManagedProcess(1_002, fail=False)
     manager = CommandProcessManager()
     manager._processes = cast(
-        dict[int, _ManagedCommandProcess],
+        dict[int, ManagedCommandProcess],
         {first.session_id: first, second.session_id: second},
     )
 
@@ -77,7 +75,7 @@ def test_local_close_attempts_every_descriptor_and_can_retry(monkeypatch) -> Non
         "yoke.agent.tools.command_process.process.terminate_owned_process_tree",
         lambda *_args: None,
     )
-    managed = _ManagedCommandProcess(
+    managed = ManagedCommandProcess(
         session_id=1_003,
         command="TEST-OWNED fake close",
         cwd=Path.cwd(),

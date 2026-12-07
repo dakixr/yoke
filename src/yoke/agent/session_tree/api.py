@@ -2,49 +2,77 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 import secrets
-from typing import overload
+from collections.abc import Sequence
+from typing import assert_never, overload
 
-from yoke.agent.interruptions import is_interruption_notice
-from yoke.agent.models import ConversationEntry
-from yoke.agent.models import MemorySnapshot
-from yoke.agent.models import Message
-
-from .errors import ForeignEntryError
-from .errors import UnknownEntryError
-from .projections import AuditProjection
-from .projections import AuditView
-from .projections import ConversationProjection
-from .projections import ConversationView
-from .projections import ProviderProjection
-from .projections import ProviderView
-from .projections import RuntimeProjection
-from .projections import RuntimeContextSeed
-from .projections import RuntimeView
-from .projections import ScrollbackProjection
-from .projections import ScrollbackView
-from .values import EntryRef
-from .values import TreeExport
-from ._merge import reconcile_entries
-from ._merge import reconcile_legacy_entries_by_message
-from ._mutations import SessionTreeMutations
-from ._navigation import SessionTreeNavigation
-from ._projection import audit_view
-from ._projection import conversation_view
-from ._memory import parse_memory_message
-from ._projection import provider_view
-from ._projection import runtime_view
-from ._projection import take_runtime_context
-from ._projection import scrollback_view
-from ._topology import active_path
-from ._topology import copy_and_validate
+from yoke.agent.compaction.types import CompactionBoundary, CompactionReason
+from yoke.agent.interruptions import (
+    INTERRUPTED_RESPONSE_NOTE,
+    INTERRUPTED_TURN_NOTICE,
+    is_interruption_notice,
+)
+from yoke.agent.models import (
+    ConversationEntry,
+    ConversationEntryKind,
+    MemorySnapshot,
+    Message,
+)
+from yoke.agent.prompting import render_active_skill_message
+from yoke.agent.skills.models import ActiveSkill
 from yoke.agent.tool_context import normalize_legacy_tool_context_entries
-from ._topology import filter_imported_transcript
-from ._topology import repair_legacy
+
+from ._entries import (
+    checkpoint_snapshot,
+    kind_for_message,
+    message_metadata,
+    new_entry,
+    validate_role_tool_fields,
+    validate_tool_sequence,
+)
+from ._memory import parse_memory_message
+from ._merge import reconcile_entries, reconcile_legacy_entries_by_message
+from ._navigation import abandoned_entries, branch_view, editor_text
+from ._projection import (
+    audit_view,
+    conversation_view,
+    provider_view,
+    runtime_view,
+    scrollback_view,
+    take_runtime_context,
+)
+from ._topology import (
+    active_path,
+    copy_and_validate,
+    filter_imported_transcript,
+    repair_legacy,
+    strip_instruction_topology,
+)
+from .errors import (
+    ForeignEntryError,
+    InvalidCheckpointError,
+    InvalidMessageError,
+    UnknownEntryError,
+)
+from .projections import (
+    AuditProjection,
+    AuditView,
+    ConversationProjection,
+    ConversationView,
+    NavigationOutcome,
+    NavigationPreview,
+    ProviderProjection,
+    ProviderView,
+    RuntimeContextSeed,
+    RuntimeProjection,
+    RuntimeView,
+    ScrollbackProjection,
+    ScrollbackView,
+)
+from .values import EntryRef, TreeExport
 
 
-class SessionTree(SessionTreeNavigation, SessionTreeMutations):
+class SessionTree:
     """Own session topology, selection, reconciliation, and projections."""
 
     def __init__(
@@ -169,32 +197,7 @@ class SessionTree(SessionTreeNavigation, SessionTreeMutations):
         fallback_snapshot: MemorySnapshot | None = None,
     ) -> SessionTree:
         """Restore runtime entries while removing instruction topology."""
-        instruction_parents = {
-            entry.id: entry.parent_id
-            for entry in entries
-            if entry.kind == "instruction"
-        }
-        runtime_entries: list[ConversationEntry] = []
-        for source in entries:
-            if source.kind == "instruction":
-                continue
-            entry = source.model_copy(deep=True)
-            while entry.parent_id in instruction_parents:
-                entry.parent_id = instruction_parents[entry.parent_id]
-            runtime_entries.append(entry)
-        if fallback_snapshot is not None and not any(
-            entry.kind == "memory_snapshot" for entry in runtime_entries
-        ):
-            snapshot = cls._new_entry(
-                "memory_snapshot",
-                parent_id=None,
-                metadata=fallback_snapshot.model_dump(),
-            )
-            for entry in runtime_entries:
-                if entry.parent_id is None:
-                    entry.parent_id = snapshot.id
-            runtime_entries.insert(0, snapshot)
-        return cls.restore(runtime_entries)
+        return cls.restore(strip_instruction_topology(entries, fallback_snapshot))
 
     @property
     def current(self) -> EntryRef | None:
@@ -239,8 +242,7 @@ class SessionTree(SessionTreeNavigation, SessionTreeMutations):
 
     def export_entry_for_persistence(self, entry_id: str) -> ConversationEntry:
         """Export one defensive entry after a copy-on-write mutation."""
-        entry = next(item for item in self._entries if item.id == entry_id)
-        return entry.model_copy(deep=True)
+        return self._entry(entry_id).model_copy(deep=True)
 
     def export(self) -> TreeExport:
         """Export a defensive persistence snapshot for compatibility."""
@@ -297,13 +299,6 @@ class SessionTree(SessionTreeNavigation, SessionTreeMutations):
         )
         if not incoming:
             return self.current
-        return self._reconcile_legacy_copies(incoming, incoming_leaf)
-
-    def _reconcile_legacy_copies(
-        self,
-        incoming: list[ConversationEntry],
-        incoming_leaf: str | None,
-    ) -> EntryRef | None:
         validated, selected = reconcile_legacy_entries_by_message(
             self._entries,
             self._leaf_id,
@@ -313,6 +308,297 @@ class SessionTree(SessionTreeNavigation, SessionTreeMutations):
         self._entries = validated
         self._leaf_id = selected
         return self.current
+
+    # Append intents -------------------------------------------------------
+
+    def append_message(
+        self,
+        message: Message,
+        *,
+        metadata: dict[str, object] | None = None,
+    ) -> EntryRef:
+        """Append one user, assistant, or tool message."""
+        if not isinstance(message, Message):
+            raise TypeError("append_message requires a Message value.")
+        if message.role == "system":
+            raise InvalidMessageError("System messages must use append_system_event().")
+        return self._append_validated(
+            kind_for_message(message), message, metadata=metadata
+        )
+
+    def append_tool_context(
+        self,
+        message: Message,
+        *,
+        metadata: dict[str, object] | None = None,
+    ) -> EntryRef:
+        """Append a provider-visible message injected by a tool."""
+        if not isinstance(message, Message):
+            raise TypeError("append_tool_context requires a Message value.")
+        if message.role == "system":
+            raise InvalidMessageError("Tool context cannot use role='system'.")
+        return self._append_validated("tool_context", message, metadata=metadata)
+
+    def append_system_event(
+        self,
+        message: Message,
+        *,
+        metadata: dict[str, object] | None = None,
+    ) -> EntryRef:
+        """Append a rendered skill or system activation event."""
+        if not isinstance(message, Message) or message.role != "system":
+            raise InvalidMessageError("A system event requires role='system'.")
+        return self._append_entry("skill_event", message=message, metadata=metadata)
+
+    def append_active_skills(
+        self, skills: Sequence[ActiveSkill]
+    ) -> tuple[EntryRef, ...]:
+        """Append rendered activation events for the supplied active skills."""
+        appended: list[EntryRef] = []
+        for skill in skills:
+            if not isinstance(skill, ActiveSkill):
+                raise TypeError("append_active_skills requires ActiveSkill values.")
+            activation_id = skill.activation_id or (
+                f"legacy:{skill.name}:{skill.source_path}"
+            )
+            appended.append(
+                self.append_system_event(
+                    render_active_skill_message(skill),
+                    metadata={
+                        "skill_name": skill.name,
+                        "skill_activation_id": activation_id,
+                    },
+                )
+            )
+        return tuple(appended)
+
+    def append_control(
+        self,
+        metadata: dict[str, object],
+        *,
+        message: Message | None = None,
+    ) -> EntryRef:
+        """Append an audit-only control fact."""
+        return self._append_entry("control", message=message, metadata=metadata)
+
+    def append_compaction_attempt(
+        self,
+        metadata: dict[str, object],
+        *,
+        message: Message | None = None,
+    ) -> EntryRef:
+        """Append one compaction-attempt audit fact."""
+        return self._append_entry(
+            "compaction_summary", message=message, metadata=metadata
+        )
+
+    def append_snapshot(
+        self, snapshot: MemorySnapshot, *, message: Message | None = None
+    ) -> EntryRef:
+        """Append one prepared memory snapshot."""
+        if not isinstance(snapshot, MemorySnapshot):
+            raise InvalidCheckpointError(
+                "append_snapshot requires a MemorySnapshot value."
+            )
+        return self._append_entry(
+            "memory_snapshot", message=message, metadata=snapshot.model_dump()
+        )
+
+    def append_branch_summary(
+        self,
+        message: Message,
+        *,
+        metadata: dict[str, object] | None = None,
+    ) -> EntryRef:
+        """Append a branch summary."""
+        if message.role != "assistant":
+            raise InvalidMessageError("A branch summary requires role='assistant'.")
+        return self._append_entry("branch_summary", message=message, metadata=metadata)
+
+    def append_checkpoint(
+        self,
+        summary_text: str,
+        *,
+        retained_messages: Sequence[Message] = (),
+        mid_turn: bool = False,
+        reason: CompactionReason = "manual",
+        boundary: CompactionBoundary = "user",
+        input_tokens: int | None = None,
+        total_tokens: int | None = None,
+        metadata: dict[str, object] | None = None,
+    ) -> EntryRef:
+        """Atomically append a summary marker and checkpoint."""
+        if self._leaf_id is None:
+            raise InvalidCheckpointError(
+                "A checkpoint requires at least one covered entry."
+            )
+        snapshot = checkpoint_snapshot(
+            self._entries,
+            active_path(self._entries, self._leaf_id),
+            summary_text,
+            retained_messages=retained_messages,
+            mid_turn=mid_turn,
+            reason=reason,
+            boundary=boundary,
+            input_tokens=input_tokens,
+            total_tokens=total_tokens,
+            metadata=metadata,
+        )
+        summary = new_entry("compaction_summary", parent_id=self._leaf_id)
+        checkpoint = new_entry(
+            "memory_snapshot",
+            parent_id=summary.id,
+            metadata=snapshot.model_dump(),
+        )
+        self._entries.extend((summary, checkpoint))
+        self._leaf_id = checkpoint.id
+        return EntryRef(self._scope, checkpoint.id)
+
+    def append_interrupted_turn(
+        self,
+        *,
+        user_message: Message | None,
+        notice: str,
+    ) -> tuple[EntryRef, ...]:
+        """Append the accepted user input and its interrupted continuation."""
+        appended: list[EntryRef] = []
+        if user_message is not None:
+            if user_message.role != "user":
+                raise InvalidMessageError(
+                    "An interrupted turn requires a user message."
+                )
+            validate_role_tool_fields(user_message)
+            appended.append(self._append_entry("user", message=user_message))
+        appended.append(
+            self._append_entry(
+                "control",
+                message=Message.system(
+                    INTERRUPTED_RESPONSE_NOTE
+                    if notice == INTERRUPTED_TURN_NOTICE
+                    else notice
+                ),
+            )
+        )
+        return tuple(appended)
+
+    def _append_validated(
+        self,
+        kind: ConversationEntryKind,
+        message: Message,
+        *,
+        metadata: dict[str, object] | None,
+    ) -> EntryRef:
+        validate_role_tool_fields(message)
+        validate_tool_sequence(active_path(self._entries, self._leaf_id), message)
+        merged_metadata = message_metadata(message)
+        if metadata:
+            merged_metadata.update(metadata)
+        return self._append_entry(kind, message=message, metadata=merged_metadata)
+
+    def _append_imported_message(self, message: Message) -> EntryRef:
+        return self._append_entry(
+            kind_for_message(message),
+            message=message,
+            metadata=message_metadata(message),
+        )
+
+    def _append_entry(
+        self,
+        kind: ConversationEntryKind,
+        *,
+        message: Message | None = None,
+        metadata: dict[str, object] | None = None,
+    ) -> EntryRef:
+        entry = new_entry(
+            kind, parent_id=self._leaf_id, message=message, metadata=metadata
+        )
+        self._entries.append(entry)
+        self._leaf_id = entry.id
+        return EntryRef(self._scope, entry.id)
+
+    # Navigation intents ---------------------------------------------------
+
+    def preview_navigation(
+        self,
+        target: EntryRef,
+        *,
+        include_abandoned: bool = True,
+    ) -> NavigationPreview:
+        """Describe editor and abandoned-branch effects without mutation."""
+        target_id = self._resolve_ref(target)
+        abandoned = (
+            tuple(
+                branch_view(entry, self._scope)
+                for entry in abandoned_entries(self._entries, self._leaf_id, target_id)
+            )
+            if include_abandoned
+            else ()
+        )
+        return NavigationPreview(
+            target=target,
+            current=target_id == self._leaf_id,
+            editor_text=editor_text(self._entry(target_id)),
+            abandoned=abandoned,
+        )
+
+    def navigate(
+        self,
+        target: EntryRef,
+        *,
+        branch_summary: str | None = None,
+    ) -> NavigationOutcome:
+        """Select a point, with before-user editing and optional handoff."""
+        preview = self.preview_navigation(target, include_abandoned=False)
+        target_id = self._resolve_ref(target)
+        if preview.current:
+            return NavigationOutcome(self.current, None, False)
+        selected = self._entry(target_id)
+        old_leaf_id = self._leaf_id
+        self._leaf_id = (
+            selected.parent_id if preview.editor_text is not None else target_id
+        )
+        normalized_summary = (branch_summary or "").strip()
+        if normalized_summary:
+            self._append_entry(
+                "branch_summary",
+                message=Message.user(
+                    f"Branch summary from the path you left:\n\n{normalized_summary}"
+                ),
+                metadata={
+                    "from_leaf_id": old_leaf_id,
+                    "target_id": target_id,
+                    "summary": normalized_summary,
+                },
+            )
+        return NavigationOutcome(
+            self.current,
+            preview.editor_text,
+            bool(normalized_summary),
+        )
+
+    def set_label(self, target: EntryRef, label: str | None) -> None:
+        """Set or clear one normalized selector label."""
+        entry_id = self._resolve_ref(target)
+        normalized = " ".join((label or "").split()).strip()
+        index, entry = next(
+            (index, item)
+            for index, item in enumerate(self._entries)
+            if item.id == entry_id
+        )
+        metadata = dict(entry.metadata)
+        if normalized:
+            metadata["label"] = normalized
+        else:
+            metadata.pop("label", None)
+        self._entries[index] = entry.model_copy(
+            update={"metadata": metadata},
+            deep=True,
+        )
+
+    def _entry(self, entry_id: str) -> ConversationEntry:
+        return next(entry for entry in self._entries if entry.id == entry_id)
+
+    # Projections ----------------------------------------------------------
 
     @overload
     def project(self, spec: RuntimeProjection) -> RuntimeView: ...
@@ -338,24 +624,28 @@ class SessionTree(SessionTreeNavigation, SessionTreeMutations):
         | ConversationProjection,
     ) -> RuntimeView | ProviderView | ScrollbackView | AuditView | ConversationView:
         """Build one immutable typed projection from the current tree."""
-        if isinstance(spec, RuntimeProjection):
-            return runtime_view(self._entries, self._leaf_id, self._scope)
-        if isinstance(spec, ProviderProjection):
-            return provider_view(self._entries, self._leaf_id)
-        if isinstance(spec, ScrollbackProjection):
-            return scrollback_view(self._entries, self._leaf_id, limit=spec.limit)
-        if isinstance(spec, AuditProjection):
-            return audit_view(self._entries, self._leaf_id, self._scope)
-        if isinstance(spec, ConversationProjection):
-            return conversation_view(self._entries, self._leaf_id)
-        raise TypeError(f"Unsupported projection specification: {type(spec)!r}")
+        match spec:
+            case RuntimeProjection():
+                return runtime_view(self._entries, self._leaf_id, self._scope)
+            case ProviderProjection():
+                return provider_view(self._entries, self._leaf_id)
+            case ScrollbackProjection(limit=limit):
+                return scrollback_view(self._entries, self._leaf_id, limit=limit)
+            case AuditProjection():
+                return audit_view(self._entries, self._leaf_id, self._scope)
+            case ConversationProjection():
+                return conversation_view(self._entries, self._leaf_id)
+            case _ as unreachable:
+                assert_never(unreachable)
 
     def _resolve_ref(self, target: EntryRef) -> str:
-        if not isinstance(target, EntryRef) or not target._belongs_to(self._scope):
+        entry_id = (
+            target.entry_id_in(self._scope) if isinstance(target, EntryRef) else None
+        )
+        if entry_id is None:
             raise ForeignEntryError(
                 "Entry reference belongs to a different session tree."
             )
-        entry_id = target._entry_key()
         if not any(entry.id == entry_id for entry in self._entries):
             raise UnknownEntryError("Entry reference is not in this session tree.")
         return entry_id

@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import json
-import platform
-import secrets
 import time
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Protocol, Self, cast, override, runtime_checkable
 
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.protocol import State
 from websockets.sync.client import connect
 
+from yoke._json import is_json_dict
 from yoke.agent.models import Message
 from yoke.ai.providers.base import (
     ProviderCancelledError,
@@ -24,20 +23,22 @@ from yoke.ai.providers.codex.events import (
     CodexPreviousResponseNotFoundError,
     CodexResponseState,
     build_message,
+    extract_turn_state,
     reduce_event,
 )
 from yoke.ai.providers.codex.response_state import CodexResponseChain
 from yoke.ai.providers.codex.subscription import (
     CodexSubscriptionProvider,
     OAuthCredentials,
-    exception_summary,
     is_invalid_oauth_token_error,
-    originator_for_model,
     uses_responses_lite,
 )
 from yoke.ai.providers.codex.subscription.catalog import (
     list_provider_models as list_provider_models,
 )
+from yoke.ai.providers.codex.subscription.request import request_headers
+from yoke.ai.providers.codex.subscription.tokens import parse_codex_selection
+from yoke.ai.providers.codex.transport import CodexRequestSession, compute_codex_delay
 from yoke.ai.providers.codex.websocket.config import (
     PROVIDER_NAME,
     RESPONSES_LITE_CLIENT_METADATA_KEY,
@@ -45,7 +46,6 @@ from yoke.ai.providers.codex.websocket.config import (
     STALE_WEBSOCKET_CLOSED_MESSAGE,
     WEBSOCKET_REQUEST_TYPE,
     WEBSOCKET_TIMEOUT_MESSAGE,
-    X_CODEX_TURN_STATE_HEADER,
     CodexConfig,
     CodexWebSocketConnection,
     CodexWebSocketTimeoutError,
@@ -59,6 +59,14 @@ from yoke.ai.providers.http_retry import (
 )
 
 from .config import register_provider as register_provider
+
+
+@runtime_checkable
+class _StatefulWebSocket(Protocol):
+    """A connection exposing ``websockets``' protocol ``state``."""
+
+    @property
+    def state(self) -> State: ...
 
 
 class CodexProvider(CodexSubscriptionProvider[CodexConfig]):
@@ -85,17 +93,19 @@ class CodexProvider(CodexSubscriptionProvider[CodexConfig]):
         self._response_chain = CodexResponseChain()
         self._stream_started = False
 
-    def fork_for_turn(self) -> CodexProvider:
+    @override
+    def fork_for_turn(self) -> Self:
         """Clone replayable response state without sharing a live WebSocket."""
         forked = type(self)(
             self.config.model_copy(deep=True),
             websocket_factory=self._websocket_factory,
             sleep=self._sleep,
         )
-        forked._prompt_cache_key = self._prompt_cache_key
-        forked._response_chain = self._response_chain.fork_for_new_connection()
+        forked._prompt_cache_key = self._prompt_cache_key  # noqa: SLF001 - same provider class
+        forked._response_chain = self._response_chain.fork_for_new_connection()  # noqa: SLF001 - same provider class
         return forked
 
+    @override
     def complete_with_cancel(
         self,
         messages: list[Message],
@@ -103,158 +113,22 @@ class CodexProvider(CodexSubscriptionProvider[CodexConfig]):
         *,
         cancel_requested: Callable[[], bool],
     ) -> Message:
-        request_started = time.monotonic()
-        request_log_id = secrets.token_hex(8)
-        request_metrics = self._request_log_metrics(messages, tools)
+        session = CodexRequestSession.start(
+            metrics=self._request_log_metrics(messages, tools),
+            auth_profile=self._active_auth_profile,
+            log_event=self._log_event,
+            clock=lambda: time.monotonic(),
+        )
         payload = self._request_payload(messages, tools)
         payload["type"] = WEBSOCKET_REQUEST_TYPE
-        auth_profile = self._active_auth_profile
 
         def attempt(number: int) -> Message:
-            nonlocal auth_profile
-            self._stream_started = False
-            auth_profile = self._active_auth_profile
-            websocket = self._fresh_websocket()
-            auth_profile = self._websocket_auth_profile or self._active_auth_profile
-            websocket_payload = self._prepare_websocket_payload(payload)
-            continuity_mode = self._response_chain.prepared_mode
-            continuity_reason = self._response_chain.prepared_reason
-            try:
-                websocket.send(json.dumps(websocket_payload, separators=(",", ":")))
-            except ConnectionClosed as exc:
-                self._close_websocket(clear_credentials=False)
-                raise ProviderError(STALE_WEBSOCKET_CLOSED_MESSAGE) from exc
-            message = self._consume_websocket_response(
-                websocket,
-                cancel_requested=cancel_requested,
+            return self._send_websocket_attempt(
+                payload, number, session=session, cancel_requested=cancel_requested
             )
-            self._remember_successful_response(payload, message)
-            usage = message.usage
-            self._log_event(
-                "request_ok",
-                request_id=request_log_id,
-                attempt=number,
-                duration_seconds=round(time.monotonic() - request_started, 3),
-                auth_profile=self._active_auth_profile,
-                tool_call_count=len(message.tool_calls or []),
-                input_tokens=usage.input_tokens if usage else None,
-                output_tokens=usage.output_tokens if usage else None,
-                total_tokens=usage.total_tokens if usage else None,
-                cached_input_tokens=usage.cached_input_tokens if usage else None,
-                prompt_cache_key_prefix=self._prompt_cache_key[:12],
-                used_previous_response_id="previous_response_id" in websocket_payload,
-                continuity_mode=continuity_mode,
-                continuity_reason=continuity_reason,
-                **request_metrics,
-            )
-            return message
 
         def classify(error: Exception, number: int) -> RetryDecision:
-            retry_after = (
-                error.retry_after_seconds
-                if isinstance(error, ProviderRateLimitError)
-                else None
-            )
-            delay = (
-                self._backoff_seconds(number, retry_after)
-                if number < self.config.max_retries
-                else 0.0
-            )
-            reason: str | None = None
-            recover = False
-            if isinstance(error, ProviderRateLimitError):
-                self._close_websocket()
-                reason = "websocket_rate_limited"
-            elif isinstance(error, ProviderServerError):
-                self._close_websocket()
-                reason = "websocket_server_error"
-            elif isinstance(error, ProviderCancelledError):
-                self._close_websocket(clear_credentials=False)
-                self._log_event(
-                    "request_cancelled",
-                    request_id=request_log_id,
-                    attempt=number,
-                    duration_seconds=round(time.monotonic() - request_started, 3),
-                    auth_profile=auth_profile,
-                    **request_metrics,
-                )
-                return RetryDecision(error)
-            elif isinstance(error, CodexWebSocketTimeoutError):
-                self._close_websocket(clear_credentials=False)
-                if self._stream_started:
-                    return RetryDecision(
-                        ProviderError(
-                            "Codex WebSocket timed out after response bytes were received."
-                        )
-                    )
-                reason = "websocket_timeout"
-            elif isinstance(error, ProviderError):
-                if isinstance(error, CodexPreviousResponseNotFoundError):
-                    self._close_websocket(clear_credentials=False)
-                    self._response_chain.drop_anchor()
-                    reason, delay, recover = "previous_response_not_found", 0.0, True
-                elif str(error) == STALE_WEBSOCKET_CLOSED_MESSAGE:
-                    # A closed socket means the server dropped the generation.
-                    # Replaying it is invisible (messages are assembled whole)
-                    # and recovers from routine proxy idle closes, unlike a
-                    # silent timeout where the server may still be generating.
-                    self._close_websocket(clear_credentials=False)
-                    reason = "websocket_closed"
-                else:
-                    self._close_websocket()
-                    if error.status_code == 401 or is_invalid_oauth_token_error(
-                        str(error)
-                    ):
-                        credentials = self._recover_invalid_oauth_credentials(
-                            auth_profile=auth_profile,
-                            request_id=request_log_id,
-                            attempt=number,
-                            detail=str(error),
-                            request_metrics=request_metrics,
-                        )
-                        if credentials is not None and number < self.config.max_retries:
-                            self._websocket_credentials = credentials
-                            return RetryDecision(error, 0.0, recover=True)
-                    self._log_request_failure(
-                        request_log_id,
-                        request_started,
-                        number,
-                        error,
-                        auth_profile,
-                        request_metrics,
-                    )
-                    return RetryDecision(error)
-            else:
-                self._close_websocket()
-                mapped = ProviderError(f"Codex WebSocket request failed: {error}")
-                self._log_event(
-                    "request_error",
-                    request_id=request_log_id,
-                    attempt=number,
-                    duration_seconds=round(time.monotonic() - request_started, 3),
-                    error=exception_summary(error),
-                    auth_profile=auth_profile,
-                    **request_metrics,
-                )
-                # Unknown failures after a response frame must not replay work.
-                return RetryDecision(mapped, None if self._stream_started else delay)
-
-            def before_retry() -> None:
-                if isinstance(error, ProviderRateLimitError):
-                    self._clear_selection_cache()
-                self._log_event(
-                    "request_retry",
-                    request_id=request_log_id,
-                    attempt=number,
-                    reason=reason,
-                    wait_seconds=delay,
-                    auth_profile=auth_profile,
-                    **request_metrics,
-                )
-
-            return RetryDecision(
-                error, delay, recover=recover, before_retry=before_retry
-            )
+            return self._classify_websocket_error(error, number, session=session)
 
         return run_with_retry(
             attempt,
@@ -265,48 +139,183 @@ class CodexProvider(CodexSubscriptionProvider[CodexConfig]):
             check_cancel=False,
         )
 
+    def _send_websocket_attempt(
+        self,
+        payload: dict[str, object],
+        attempt: int,
+        *,
+        session: CodexRequestSession,
+        cancel_requested: Callable[[], bool],
+    ) -> Message:
+        self._stream_started = False
+        session.auth_profile = self._active_auth_profile
+        websocket = self._fresh_websocket()
+        session.auth_profile = self._websocket_auth_profile or self._active_auth_profile
+        websocket_payload = self._prepare_websocket_payload(payload)
+        continuity_mode = self._response_chain.prepared_mode
+        continuity_reason = self._response_chain.prepared_reason
+        try:
+            websocket.send(json.dumps(websocket_payload, separators=(",", ":")))
+        except ConnectionClosed as exc:
+            self._close_websocket(clear_credentials=False)
+            raise ProviderError(STALE_WEBSOCKET_CLOSED_MESSAGE) from exc
+        message = self._consume_websocket_response(
+            websocket, cancel_requested=cancel_requested
+        )
+        self._remember_successful_response(payload, message)
+        usage = message.usage
+        session.auth_profile = self._active_auth_profile
+        session.log_success(
+            "request_ok",
+            attempt,
+            message,
+            extra={
+                "cached_input_tokens": usage.cached_input_tokens if usage else None,
+                "prompt_cache_key_prefix": self._prompt_cache_key[:12],
+                "used_previous_response_id": "previous_response_id"
+                in websocket_payload,
+                "continuity_mode": continuity_mode,
+                "continuity_reason": continuity_reason,
+            },
+        )
+        return message
+
+    def _classify_websocket_error(
+        self, error: Exception, attempt: int, *, session: CodexRequestSession
+    ) -> RetryDecision:
+        delay = compute_codex_delay(
+            error,
+            attempt,
+            max_retries=self.config.max_retries,
+            backoff=self._backoff_seconds,
+        )
+        if isinstance(error, ProviderCancelledError):
+            self._close_websocket(clear_credentials=False)
+            session.log_cancelled(attempt)
+            return RetryDecision(error)
+        if isinstance(error, CodexWebSocketTimeoutError):
+            self._close_websocket(clear_credentials=False)
+            if self._stream_started:
+                return RetryDecision(
+                    ProviderError(
+                        "Codex WebSocket timed out after response bytes were received."
+                    )
+                )
+            return self._ws_retry(error, attempt, "websocket_timeout", delay, session)
+        if isinstance(error, ProviderRateLimitError):
+            self._close_websocket()
+            return self._ws_retry(
+                error,
+                attempt,
+                "websocket_rate_limited",
+                delay,
+                session,
+                rotate_account=True,
+            )
+        if isinstance(error, ProviderServerError):
+            self._close_websocket()
+            return self._ws_retry(
+                error, attempt, "websocket_server_error", delay, session
+            )
+        return self._classify_websocket_other_error(error, attempt, delay, session)
+
+    def _classify_websocket_other_error(
+        self,
+        error: Exception,
+        attempt: int,
+        delay: float,
+        session: CodexRequestSession,
+    ) -> RetryDecision:
+        if isinstance(error, CodexPreviousResponseNotFoundError):
+            self._close_websocket(clear_credentials=False)
+            self._response_chain.drop_anchor()
+            return self._ws_retry(
+                error,
+                attempt,
+                "previous_response_not_found",
+                0.0,
+                session,
+                recover=True,
+            )
+        if isinstance(error, ProviderError):
+            if str(error) == STALE_WEBSOCKET_CLOSED_MESSAGE:
+                self._close_websocket(clear_credentials=False)
+                return self._ws_retry(
+                    error, attempt, "websocket_closed", delay, session
+                )
+            self._close_websocket()
+            if error.status_code == 401 or is_invalid_oauth_token_error(str(error)):
+                credentials = self._recover_invalid_oauth_credentials(
+                    session=session, attempt=attempt, detail=str(error)
+                )
+                if credentials is not None and attempt < self.config.max_retries:
+                    self._websocket_credentials = credentials
+                    return RetryDecision(error, 0.0, recover=True)
+            session.log_error(attempt, error)
+            return RetryDecision(error)
+        self._close_websocket()
+        mapped = ProviderError(f"Codex WebSocket request failed: {error}")
+        session.log_error(attempt, error, include_status_code=False)
+        return RetryDecision(mapped, None if self._stream_started else delay)
+
+    def _ws_retry(
+        self,
+        error: Exception,
+        attempt: int,
+        reason: str,
+        delay: float,
+        session: CodexRequestSession,
+        *,
+        recover: bool = False,
+        rotate_account: bool = False,
+    ) -> RetryDecision:
+        def before_retry() -> None:
+            if rotate_account:
+                self._clear_selection_cache()
+            session.log_retry(attempt, reason, delay)
+
+        return RetryDecision(error, delay, recover=recover, before_retry=before_retry)
+
+    @override
     def close(self) -> None:
         self._close_websocket()
         self._response_chain.reset()
-        CodexSubscriptionProvider.close(self)
+        super().close()
 
+    @override
     def set_session_id(self, session_id: str) -> None:
         """Switch cache affinity and response chaining to a new session."""
         previous_key = self._prompt_cache_key
-        CodexSubscriptionProvider.set_session_id(self, session_id)
+        super().set_session_id(session_id)
         if self._prompt_cache_key == previous_key:
             return
         self._close_websocket()
         self._response_chain.reset()
 
+    @override
     def _request_payload(
-        self,
-        messages: list[Message],
-        tools: list[dict[str, object]],
+        self, messages: list[Message], tools: list[dict[str, object]]
     ) -> dict[str, object]:
-        payload = CodexSubscriptionProvider._request_payload(self, messages, tools)
+        payload = super()._request_payload(messages, tools)
         reasoning = payload.get("reasoning")
-        if isinstance(reasoning, dict):
-            typed_reasoning = cast(dict[str, object], reasoning)
-            typed_reasoning["context"] = "all_turns"
+        if is_json_dict(reasoning):
+            reasoning["context"] = "all_turns"
         if not uses_responses_lite(self.config.model):
             return payload
         metadata = payload.get("client_metadata")
-        if not isinstance(metadata, dict):
+        if not is_json_dict(metadata):
             metadata = {}
             payload["client_metadata"] = metadata
-        typed_metadata = cast(dict[str, object], metadata)
-        typed_metadata[RESPONSES_LITE_CLIENT_METADATA_KEY] = "true"
+        metadata[RESPONSES_LITE_CLIENT_METADATA_KEY] = "true"
         return payload
 
     def _prepare_websocket_payload(
         self, payload: dict[str, object]
     ) -> dict[str, object]:
         credentials = self._websocket_credentials
-        current_account_id = credentials.account_id if credentials is not None else None
         return self._response_chain.prepare(
             payload,
-            account_id=current_account_id,
+            account_id=credentials.account_id if credentials is not None else None,
             auth_profile=self._websocket_auth_profile,
             selected_auth_profile=self._selected_auth_profile(),
         )
@@ -322,31 +331,20 @@ class CodexProvider(CodexSubscriptionProvider[CodexConfig]):
             auth_profile=self._websocket_auth_profile,
         )
 
+    @override
     def _request_headers(self, credentials: OAuthCredentials) -> dict[str, str]:
-        headers = {
-            "Authorization": f"Bearer {credentials.access}",
-            "originator": originator_for_model(
-                self.config.model, self.config.originator
-            ),
-            "User-Agent": (
-                f"yoke ({platform.system().lower()}; {platform.machine().lower()})"
-            ),
-            "OpenAI-Beta": RESPONSES_WEBSOCKETS_BETA,
-            "Content-Type": "application/json",
-            # Codex backends and codex-lb derive cache and account affinity
-            # from session_id, so a reconnect replay must reuse the cache key.
-            "session_id": self._prompt_cache_key,
-            "x-client-request-id": secrets.token_hex(16),
-            **(
-                {X_CODEX_TURN_STATE_HEADER: self._turn_state}
-                if self._turn_state
-                else {}
-            ),
-        }
-        if not self.config.api_key:
-            headers["chatgpt-account-id"] = credentials.account_id
-        return headers
+        return request_headers(
+            credentials,
+            config=self.config,
+            prompt_cache_key=self._prompt_cache_key,
+            turn_state=self._turn_state,
+            beta_header=RESPONSES_WEBSOCKETS_BETA,
+            include_account_id=not self.config.api_key,
+            accept_sse=False,
+            include_responses_lite_header=False,
+        )
 
+    @override
     def _fresh_credentials(self) -> OAuthCredentials:
         if self.config.api_key:
             self._active_auth_profile = "api-key"
@@ -357,56 +355,45 @@ class CodexProvider(CodexSubscriptionProvider[CodexConfig]):
                 expires=int((time.time() + 365 * 24 * 60 * 60) * 1000),
                 account_id="api-key",
             )
-        return CodexSubscriptionProvider._fresh_credentials(self)
+        return super()._fresh_credentials()
 
+    @override
     def _recover_invalid_oauth_credentials(
         self,
         *,
-        auth_profile: str | None,
-        request_id: str,
+        session: CodexRequestSession,
         attempt: int,
         detail: str,
-        request_metrics: dict[str, object],
     ) -> OAuthCredentials | None:
         if self.config.api_key:
             self._log_event(
                 "auth_invalidated",
-                request_id=request_id,
+                request_id=session.request_id,
                 attempt=attempt,
-                auth_profile=auth_profile,
+                auth_profile=session.auth_profile,
                 detail=detail,
-                **request_metrics,
+                **session.metrics,
             )
             raise ProviderError("Codex API key was rejected. Check YOKE_CODEX_API_KEY.")
-        return CodexSubscriptionProvider._recover_invalid_oauth_credentials(
-            self,
-            auth_profile=auth_profile,
-            request_id=request_id,
-            attempt=attempt,
-            detail=detail,
-            request_metrics=request_metrics,
+        return super()._recover_invalid_oauth_credentials(
+            session=session, attempt=attempt, detail=detail
         )
 
+    @override
     def _responses_url(self) -> str:
         return websocket_url_for_base(self.config.base_url)
 
+    @override
     def _request_log_metrics(
-        self,
-        messages: list[Message],
-        tools: list[dict[str, object]],
+        self, messages: list[Message], tools: list[dict[str, object]]
     ) -> dict[str, object]:
-        metrics = CodexSubscriptionProvider._request_log_metrics(self, messages, tools)
+        metrics = super()._request_log_metrics(messages, tools)
         metrics["transport"] = "websocket"
         return metrics
 
     def _fresh_websocket(self) -> CodexWebSocketConnection:
         if self._websocket is not None and not self._websocket_closed(self._websocket):
             return self._websocket
-
-        # Codex CLI probes cached sockets before reuse and reconnects when the
-        # transport is already closed. Keep the sticky turn-state across that
-        # reconnect, but do not keep using an expired bearer after a long tool
-        # run made the previous socket stale.
         if self._websocket is not None:
             self._close_websocket(clear_credentials=False)
         credentials = self._valid_websocket_credentials() or self._fresh_credentials()
@@ -430,18 +417,11 @@ class CodexProvider(CodexSubscriptionProvider[CodexConfig]):
             raise ProviderError(f"Codex WebSocket connection failed: {exc}") from exc
 
     def _websocket_closed(self, websocket: CodexWebSocketConnection) -> bool:
-        try:
-            if getattr(websocket, "closed", False):
-                return True
-            # websockets' sync client exposes connection state rather than
-            # `closed`; its background reader records idle closes from proxies.
-            return getattr(websocket, "state", None) in {State.CLOSING, State.CLOSED}
-        except Exception:
+        if not isinstance(websocket, _StatefulWebSocket):
             return False
+        return websocket.state in {State.CLOSING, State.CLOSED}
 
-    def _valid_websocket_credentials(
-        self,
-    ) -> OAuthCredentials | None:
+    def _valid_websocket_credentials(self) -> OAuthCredentials | None:
         credentials = self._websocket_credentials
         if credentials is None:
             return None
@@ -464,13 +444,12 @@ class CodexProvider(CodexSubscriptionProvider[CodexConfig]):
             )
         except (OSError, json.JSONDecodeError):
             return None
-        if not isinstance(payload, dict):
+        selection = parse_codex_selection(payload)
+        selected = selection.get("selected_profile")
+        selected_at = selection.get("selected_at")
+        if selected is None or selected_at is None:
             return None
-        selected = payload.get("selected_profile")
-        selected_at = payload.get("selected_at")
-        if not isinstance(selected, str) or not isinstance(selected_at, int | float):
-            return None
-        if time.time() - float(selected_at) > self.config.selection_ttl_seconds:
+        if time.time() - selected_at > self.config.selection_ttl_seconds:
             return None
         return selected
 
@@ -484,35 +463,17 @@ class CodexProvider(CodexSubscriptionProvider[CodexConfig]):
         self._response_chain.clear_staged_response()
         deadline = time.monotonic() + self.config.timeout_seconds
         while True:
-            if cancel_requested is not None and cancel_requested():
-                raise ProviderCancelledError()
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise CodexWebSocketTimeoutError(WEBSOCKET_TIMEOUT_MESSAGE)
-            timeout = min(0.1, remaining)
-            try:
-                raw = websocket.recv(timeout=timeout)
-            except TimeoutError as exc:
-                if time.monotonic() < deadline:
-                    continue
-                raise CodexWebSocketTimeoutError(WEBSOCKET_TIMEOUT_MESSAGE) from exc
-            except ConnectionClosed as exc:
-                self._close_websocket(clear_credentials=False)
-                raise ProviderError(STALE_WEBSOCKET_CLOSED_MESSAGE) from exc
-            if raw:
-                self._stream_started = True
-            if isinstance(raw, bytes):
-                raw = raw.decode("utf-8")
-            if not isinstance(raw, str):
+            raw = self._recv_websocket_frame(
+                websocket, deadline=deadline, cancel_requested=cancel_requested
+            )
+            if raw is None:
                 continue
-            # Match HTTP client timeout semantics: the timeout limits network
-            # inactivity, not the total duration of an actively streaming response.
             deadline = time.monotonic() + self.config.timeout_seconds
-            try:
-                event = json.loads(raw)
-            except json.JSONDecodeError:
+            event = _decode_ws_event(raw)
+            if event is None:
                 continue
-            self._capture_turn_state(event)
+            if (turn_state := extract_turn_state(event)) is not None:
+                self._turn_state = turn_state
             reduce_event(event, state)
             if event.get("type") in {"response.completed", "response.done"}:
                 message = build_message(
@@ -526,22 +487,32 @@ class CodexProvider(CodexSubscriptionProvider[CodexConfig]):
                 )
                 return message
 
-    def _capture_turn_state(self, event: dict[str, Any]) -> None:
-        # Codex CLI treats x-codex-turn-state as a server-provided sticky
-        # routing token. It is replayed on later requests so reconnects still
-        # reach the same warm backend, but it is intentionally separate from the
-        # WebSocket object because a socket can be replaced after a stale close.
-        if event.get("type") != "response.metadata":
-            return
-        headers = event.get("headers")
-        if not isinstance(headers, dict):
-            return
-        for name, value in headers.items():
-            if name.lower() != X_CODEX_TURN_STATE_HEADER:
-                continue
-            if isinstance(value, str) and value.strip():
-                self._turn_state = value.strip()
-            return
+    def _recv_websocket_frame(
+        self,
+        websocket: CodexWebSocketConnection,
+        *,
+        deadline: float,
+        cancel_requested: Callable[[], bool] | None,
+    ) -> str | None:
+        if cancel_requested is not None and cancel_requested():
+            raise ProviderCancelledError()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise CodexWebSocketTimeoutError(WEBSOCKET_TIMEOUT_MESSAGE)
+        try:
+            raw = websocket.recv(timeout=min(0.1, remaining))
+        except TimeoutError as exc:
+            if time.monotonic() < deadline:
+                return None
+            raise CodexWebSocketTimeoutError(WEBSOCKET_TIMEOUT_MESSAGE) from exc
+        except ConnectionClosed as exc:
+            self._close_websocket(clear_credentials=False)
+            raise ProviderError(STALE_WEBSOCKET_CLOSED_MESSAGE) from exc
+        if raw:
+            self._stream_started = True
+        if isinstance(raw, bytes):
+            return raw.decode("utf-8")
+        return raw if isinstance(raw, str) else None
 
     def _close_websocket(self, *, clear_credentials: bool = True) -> None:
         websocket = self._websocket
@@ -555,11 +526,20 @@ class CodexProvider(CodexSubscriptionProvider[CodexConfig]):
             return
         try:
             websocket.close()
-        except Exception:
+        except Exception:  # noqa: BLE001 - best-effort close of a discarded websocket
             return
 
 
+def _decode_ws_event(raw: str) -> dict[str, object] | None:
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    return parsed if is_json_dict(parsed) else None
+
+
 def map_websocket_status_error(exc: InvalidStatus) -> ProviderError:
+    """Translate a rejected WebSocket handshake HTTP status to ProviderError."""
     status_code = exc.response.status_code
     message = f"Codex WebSocket handshake failed: {exc}"
     if status_code == 429:

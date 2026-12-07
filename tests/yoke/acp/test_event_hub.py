@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, cast
 
-from yoke.acp.observation.hub import NativeEventHub
+from yoke.acp.observation.hub import HubEvent, NativeEventHub, StreamEvent
 
 
 class _Native:
@@ -34,9 +34,12 @@ def test_hub_does_not_coalesce_or_drop_events() -> None:
         received: list[dict[str, object]] = []
         done = asyncio.Event()
 
-        async def callback(event: dict[str, object] | None) -> None:
-            if event is not None:
-                received.append(event)
+        async def callback(event: HubEvent) -> None:
+            if isinstance(event, StreamEvent):
+                item: dict[str, object] = {"type": event.type, "data": event.data}
+                if event.session_id is not None:
+                    item["sessionID"] = event.session_id
+                received.append(item)
                 if len(received) == len(sent):
                     done.set()
 

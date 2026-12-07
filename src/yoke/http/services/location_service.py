@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import os
 import subprocess
-from threading import Lock
 import time
+from pathlib import Path
+from threading import Lock
 
 from yoke.http.errors import ApiError
 from yoke.http.models.common import LocationInfo
-from yoke.http.models.location import GitLocationInfo
-from yoke.http.models.location import LocationBrowseEntry
-from yoke.http.models.location import LocationBrowseResult
-from yoke.http.models.location import ResolvedLocation
+from yoke.http.models.location import (
+    GitLocationInfo,
+    LocationBrowseEntry,
+    LocationBrowseResult,
+    ResolvedLocation,
+)
 from yoke.session import SessionStore
 from yoke.session.workspace import inspect_workspace
 

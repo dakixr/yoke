@@ -1,30 +1,29 @@
 from __future__ import annotations
 
-# ruff: noqa: ANN001,D100,D103,S101
-
 import json
 from pathlib import Path
 from threading import Lock
 
 import pytest
 
-from yoke.agent.models import ConversationEntry, Message
-from yoke.agent.session_tree import SessionTree
-from yoke.agent.loop import RuntimeAgent
-from yoke.cli.interactive.common import PromptCliState
-from yoke.cli.interactive.prompt.loop import persist_prompt_exit_state
-from yoke.session.repository import SessionRecord
-from yoke.session import SessionStore
-from yoke.session.legacy.jsonl import decode_session_record
-from yoke.session.repository.table import SessionTable
-
 from tests.yoke.session_rows import stored_entry_rows
 from tests.yoke.session_support import StoredSession
-from .terminal_daemon_support import terminal as terminal, session_for
+from yoke.agent.loop import RuntimeAgent
+from yoke.agent.models import ConversationEntry, Message
+from yoke.agent.session_tree import SessionTree
+from yoke.ai.providers.base import ProviderDefaults
+from yoke.cli.interactive.common import PromptCliState
+from yoke.cli.interactive.prompt.loop import persist_prompt_exit_state
+from yoke.session import SessionStore
+from yoke.session.legacy.jsonl import decode_session_record
+from yoke.session.repository import SessionRecord
+from yoke.session.repository.table import SessionTable
+
+from .terminal_daemon_support import terminal as terminal
 from .test_cli_model_switching import SwitchableProvider
 
 
-class NoopProvider:
+class NoopProvider(ProviderDefaults):
     """Return one final message without network work."""
 
     supports_image_inputs = False
@@ -107,7 +106,6 @@ def test_clean_prompt_exit_does_not_capture_or_save_conversation(
     persist_prompt_exit_state(
         state=state,
         state_lock=Lock(),
-        active_session=session_for(backend),
         agent=backend,
     )
     assert stored_entry_rows(terminal.store, record.id) == rows_before
@@ -145,7 +143,6 @@ def test_prompt_exit_writes_only_changed_reasoning_metadata(
     persist_prompt_exit_state(
         state=state,
         state_lock=Lock(),
-        active_session=session_for(backend),
         agent=backend,
     )
     assert stored_entry_rows(terminal.store, record.id) == rows_before
@@ -177,8 +174,8 @@ def test_tree_label_writes_one_indexed_entry_update(
     )
     tree.set_label(tree.ref_from_persisted_id(leaf_id), "checkpoint")
     entry = tree.export_entry_for_persistence(leaf_id)
-    active.record = store.save_entry_metadata(
-        active.id, entry, existing_record=active.record, tree_index=active.tree_index
+    active.record = store.save_indexed_entry_metadata(
+        active.id, entry, existing_record=active.record
     )
 
     rows_after = stored_entry_rows(store, record.id)

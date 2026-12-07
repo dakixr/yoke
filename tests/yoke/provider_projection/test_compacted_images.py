@@ -22,13 +22,14 @@ from yoke.agent.models import (
     ConversationEntry,
     ConversationEntryKind,
     Message,
-    MessageImageURLContentPart,
     MessageImageURL,
+    MessageImageURLContentPart,
 )
 from yoke.agent.skills.models import ActiveSkill
 from yoke.ai.providers.codex.subscription.messages import convert_messages
 from yoke.ai.providers.openai_compat.content import serialize_message_for_openai
-from yoke.session import SessionRecord, SessionStore, SessionTreeIndex
+from yoke.session import SessionRecord, SessionStore
+from yoke.session.interrupt import active_branch_entries
 from yoke.storage.compactor import compact_database
 
 
@@ -73,9 +74,12 @@ def capture(record):
         active_skills=record.active_skills,
     )
     try:
-        active = SessionTreeIndex(
-            record.conversation_entries, record.leaf_id
-        ).active_entries()
+        active = [
+            entry.model_copy(deep=True)
+            for entry in active_branch_entries(
+                record.conversation_entries, leaf_id=record.leaf_id
+            )
+        ]
         agent.load_conversation(
             conversation_entries=active, active_skills=record.active_skills
         )
@@ -147,7 +151,7 @@ def test_compaction_resume_only_changes_approved_image_bytes_and_mime(tmp_path):
             kind=kind,
             message=message,
         )
-        for index, (kind, message) in enumerate(zip(kinds, messages))
+        for index, (kind, message) in enumerate(zip(kinds, messages, strict=True))
     ]
     # Inactive branches are stored and compacted without entering the request.
     entries.append(
@@ -188,7 +192,7 @@ def test_compaction_resume_only_changes_approved_image_bytes_and_mime(tmp_path):
     # Compare serialized request bytes, including text, ordering, tools, image
     # counts, labels and cache scope. Only the approved carrier URLs may differ.
     projected = json.dumps(before, ensure_ascii=False, sort_keys=True)
-    for old, new in zip(originals, expected):
+    for old, new in zip(originals, expected, strict=True):
         projected = projected.replace(old, new)
     assert json.dumps(after, ensure_ascii=False, sort_keys=True) == projected
     assert len(after) == 2

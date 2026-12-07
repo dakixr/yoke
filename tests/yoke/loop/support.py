@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import override
 
 from yoke.agent.compaction import COMPACTION_SUMMARY_PROMPT
 from yoke.agent.models import (
@@ -14,8 +15,7 @@ from yoke.agent.tools import (
     LocalTool,
     ReadTool,
 )
-from yoke.ai.providers.base import Provider
-from yoke.ai.providers.base import ProviderError
+from yoke.ai.providers.base import ProviderDefaults, ProviderError
 
 
 class FastWriteTool(LocalTool):
@@ -25,6 +25,7 @@ class FastWriteTool(LocalTool):
     path: str
     text: str
 
+    @override
     def execute(self) -> dict[str, object]:
         root = self._context["root"]
         assert isinstance(root, Path)
@@ -42,7 +43,7 @@ def tools(tmp_path: Path):
     ]
 
 
-class FakeProvider(Provider):
+class FakeProvider(ProviderDefaults):
     supports_image_inputs = True
     max_images_per_message = 50
 
@@ -71,7 +72,7 @@ class FakeProvider(Provider):
         return Message.assistant("done")
 
 
-class HistoryProvider(Provider):
+class HistoryProvider(ProviderDefaults):
     supports_image_inputs = True
     max_images_per_message = 50
 
@@ -89,7 +90,7 @@ class HistoryProvider(Provider):
         return Message.assistant("continued")
 
 
-class OverflowRetryProvider(Provider):
+class OverflowRetryProvider(ProviderDefaults):
     supports_image_inputs = True
     max_images_per_message = 50
 

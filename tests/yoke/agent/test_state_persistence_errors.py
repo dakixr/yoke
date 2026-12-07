@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 
 import pytest
 
-from yoke.agent.persistence.io import read_agent_state_snapshot
-from yoke.agent.persistence.io import write_agent_state_snapshot
+from yoke.agent.persistence.io import (
+    read_agent_state_snapshot,
+    write_agent_state_snapshot,
+)
 from yoke.agent.persistence.models import AgentStateLoadError, AgentStateSaveError
 from yoke.agent.state import AgentState
 
@@ -137,7 +140,5 @@ def test_snapshot_closes_temp_descriptor_if_file_wrapper_creation_fails(
         assert list(tmp_path.iterdir()) == [path]
     finally:
         for descriptor in descriptors:
-            try:
+            with contextlib.suppress(OSError):
                 os.close(descriptor)
-            except OSError:
-                pass

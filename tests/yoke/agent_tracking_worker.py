@@ -3,28 +3,31 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
-from pathlib import Path
 import sys
 import threading
-from typing import ClassVar
+from pathlib import Path
+from typing import override
 
 from yoke.agent.models import Message, TokenUsage
 from yoke.ai import Agent, RunConfig
+from yoke.ai.providers.base import ProviderDefaults
 
 
-class FixtureProvider:
+class FixtureProvider(ProviderDefaults):
     """A provider whose execution can be held without a network request."""
 
     provider_name = "tracking-fixture"
-    supports_image_inputs: ClassVar[bool] = False
-    max_images_per_message: ClassVar[int | None] = None
+    supports_image_inputs = False
+    max_images_per_message = None
 
     def __init__(self, name: str, gate: threading.Event | None = None) -> None:
         self.name = name
         self.gate = gate
 
+    @override
     def current_model_id(self) -> str:
         return "fixture-model"
 
@@ -95,10 +98,8 @@ async def cancellation() -> None:
         print("CANCEL_REQUESTED", flush=True)
         await asyncio.to_thread(sys.stdin.readline)
         gate.set()
-        try:
+        with contextlib.suppress(asyncio.CancelledError):
             await task
-        except asyncio.CancelledError:
-            pass
     print("CANCEL_DRAINED", flush=True)
 
 
@@ -126,6 +127,7 @@ print('NESTED_FINISHED', flush=True)
     class ParentProvider(FixtureProvider):
         calls = 0
 
+        @override
         def complete(
             self, messages: list[Message], tools: list[dict[str, object]]
         ) -> Message:

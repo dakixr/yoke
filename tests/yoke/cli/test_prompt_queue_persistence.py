@@ -1,35 +1,39 @@
 from __future__ import annotations
 
-# ruff: noqa: D100,D103,S101
-
 from pathlib import Path
-from threading import Lock
-from threading import Thread
+from threading import Lock, Thread
 
 import pytest
 
 from yoke.cli.image_input import ImageAttachment
-from yoke.cli.interactive.common import PendingPrompt
-from yoke.cli.interactive.common import PromptCliState
+from yoke.cli.interactive.common import PendingPrompt, PromptCliState
 from yoke.cli.interactive.prompt.submission import submit_prompt_toolkit_prompt
 from yoke.cli.interactive.prompt.turns import finish_prompt_turn
-from yoke.cli.interactive.queue.mutations import attach_pending_image
-from yoke.cli.interactive.queue.mutations import consume_pending_images
-from yoke.cli.interactive.queue.mutations import remove_pending_image
-from .daemon_queue_support import load_prompt_queue_state
-from .daemon_queue_support import persist_prompt_queue
-from yoke.session.queue import load_prompt_queue_snapshot
-from yoke.session.queue import load_prompt_queue_snapshots
-from yoke.session.queue import PersistedPendingInput
-from yoke.session.queue import PersistedPromptQueue
-from yoke.session.queue import write_prompt_queue_snapshot
+from yoke.cli.interactive.queue.mutations import (
+    attach_pending_image,
+    consume_pending_images,
+    remove_pending_image,
+)
+from yoke.session.queue import (
+    PersistedPendingInput,
+    PersistedPromptQueue,
+    load_prompt_queue_snapshot,
+    load_prompt_queue_snapshots,
+    write_prompt_queue_snapshot,
+)
 
 from .daemon_queue_support import (
     active_session_for as active_session_for,
-    terminal as terminal,
-    store_for,
+)
+from .daemon_queue_support import (
+    load_prompt_queue_state,
+    persist_prompt_queue,
     remote,
+    store_for,
     wake,
+)
+from .daemon_queue_support import (
+    terminal as terminal,
 )
 
 
@@ -164,7 +168,7 @@ def test_finish_turn_dequeues_only_authoritative_item(
 
     if expected_started is not None:
         wake(active_session)
-    next_prompt, should_finish = finish_prompt_turn(
+    should_finish = finish_prompt_turn(
         state=state,
         state_lock=Lock(),
         active_session=active_session,
@@ -172,7 +176,6 @@ def test_finish_turn_dequeues_only_authoritative_item(
     )
 
     assert should_finish is False
-    assert next_prompt is None
     assert [
         m.text_content()
         for m in remote(active_session).backend.messages()

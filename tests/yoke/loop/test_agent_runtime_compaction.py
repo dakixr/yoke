@@ -1,27 +1,26 @@
 from __future__ import annotations
 
-# ruff: noqa: D100, D103, S101
-
-from yoke.agent.compaction import force_compact_agent
-from yoke.agent.compaction import CompactionPreparation
-from yoke.agent.compaction import TokenEstimate
-from yoke.agent.compaction import summary_source_text
-from yoke.agent.loop.requests import should_retry_after_overflow
-from yoke.agent.models import MemorySnapshot
-from yoke.agent.models import TokenUsage
-from yoke.ai.providers.base import ProviderError
-
 from pathlib import Path
+from typing import override
 
-from yoke.agent.compaction import COMPACTION_SUMMARY_PROMPT
+from yoke.agent.compaction import (
+    COMPACTION_SUMMARY_PROMPT,
+    CompactionPreparation,
+    TokenEstimate,
+    force_compact_agent,
+    summary_source_text,
+)
 from yoke.agent.context import CompactionPolicy, ContextManager
 from yoke.agent.loop import RuntimeAgent
+from yoke.agent.loop.requests import should_retry_after_overflow
 from yoke.agent.models import (
+    MemorySnapshot,
     Message,
     MessageLocalImageContentPart,
     MessageTextContentPart,
+    TokenUsage,
 )
-from yoke.ai.providers.base import Provider
+from yoke.ai.providers.base import ProviderDefaults, ProviderError
 
 from .support import OverflowRetryProvider
 
@@ -74,7 +73,7 @@ def test_agent_loop_compacts_and_retries_after_provider_overflow(
 
 
 def test_stale_provider_usage_cannot_hide_oversized_resumed_context() -> None:
-    class ResumedContextProvider(Provider):
+    class ResumedContextProvider(ProviderDefaults):
         def __init__(self) -> None:
             self.calls: list[list[Message]] = []
 
@@ -132,7 +131,7 @@ def test_summary_source_does_not_repeat_retained_user_messages() -> None:
 
 
 def test_forced_compaction_updates_runtime_agent_state() -> None:
-    class ManualCompactionProvider(Provider):
+    class ManualCompactionProvider(ProviderDefaults):
         def __init__(self) -> None:
             self.calls: list[list[Message]] = []
 
@@ -188,7 +187,7 @@ def test_forced_compaction_updates_runtime_agent_state() -> None:
 
 
 def test_compaction_projection_uses_bounded_recent_user_messages() -> None:
-    class BoundedUserProvider(Provider):
+    class BoundedUserProvider(ProviderDefaults):
         def __init__(self) -> None:
             self.calls: list[list[Message]] = []
 
@@ -242,7 +241,7 @@ def test_compaction_projection_uses_bounded_recent_user_messages() -> None:
 
 
 def test_repeated_compaction_keeps_user_intent_and_latest_handoff() -> None:
-    class RepeatedCompactionProvider(Provider):
+    class RepeatedCompactionProvider(ProviderDefaults):
         def __init__(self) -> None:
             self.summary_count = 0
 
@@ -297,7 +296,7 @@ def test_repeated_compaction_keeps_user_intent_and_latest_handoff() -> None:
 def test_agent_loop_stops_when_epoch_handoff_is_empty(
     tmp_path: Path,
 ) -> None:
-    class EmptySummaryProvider(Provider):
+    class EmptySummaryProvider(ProviderDefaults):
         def complete(
             self, messages: list[Message], tools: list[dict[str, object]]
         ) -> Message:
@@ -347,6 +346,7 @@ def test_stop_during_overflow_compaction_cancels_the_retry(tmp_path: Path) -> No
     stopped = False
 
     class StopDuringCompaction(OverflowRetryProvider):
+        @override
         def complete(
             self, messages: list[Message], tools: list[dict[str, object]]
         ) -> Message:

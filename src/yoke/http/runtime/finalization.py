@@ -12,18 +12,15 @@ from typing import Literal
 
 from yoke.agent.observability import ToolTraceStore
 from yoke.http.runtime.admission import TurnAdmission
+from yoke.http.runtime.collaborators import SessionRuntimeCore
 from yoke.http.runtime.entry_persistence import with_turn_summary
-from yoke.http.runtime.persistence import TurnPersistence, run_blocking
-from yoke.http.runtime.resources import SessionRuntimeResources
-from yoke.http.runtime.status import RuntimeStatus
+from yoke.http.runtime.persistence import run_blocking
 from yoke.http.runtime.turns import (
     ReservedInput,
     TurnExecution,
     TurnOutcome,
 )
-from yoke.http.services.event_broker import EventService
 from yoke.http.services.pending_input_service import PendingInputService
-from yoke.session import SessionStore
 from yoke.session.workspace import WorkspaceUnavailable
 
 LOGGER = logging.getLogger(__name__)
@@ -34,33 +31,27 @@ class TurnFinalizer:
 
     def __init__(
         self,
-        session_id: str,
+        core: SessionRuntimeCore,
         *,
-        activity: RuntimeStatus,
-        events: EventService,
         gate: asyncio.Lock,
         inputs: TurnAdmission,
         pending_inputs: PendingInputService,
-        persistence: TurnPersistence,
-        resources: SessionRuntimeResources,
-        store: SessionStore,
         tool_traces: ToolTraceStore,
         storage_executor: Executor,
-        active_slots: asyncio.Semaphore,
         start: Callable[[ReservedInput], None],
     ) -> None:
-        self.session_id = session_id
-        self.activity = activity
-        self.events = events
+        self.session_id = core.session_id
+        self.activity = core.activity
+        self.events = core.events
         self.gate = gate
         self.inputs = inputs
         self.pending_inputs = pending_inputs
-        self.persistence = persistence
-        self.resources = resources
-        self.store = store
+        self.persistence = core.persistence
+        self.resources = core.resources
+        self.store = core.store
         self.tool_traces = tool_traces
         self.storage_executor = storage_executor
-        self.active_slots = active_slots
+        self.active_slots = core.active_slots
         self.start = start
 
     async def finish(

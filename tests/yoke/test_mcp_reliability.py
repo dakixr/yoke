@@ -1,25 +1,19 @@
 from __future__ import annotations
 
-# ruff: noqa: D100, D101, D102, D103, S101
-
-from concurrent.futures import ThreadPoolExecutor
 import json
-from pathlib import Path
 import sys
 import threading
 import time
-from typing import Any
-from typing import cast
+from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import cast, override
 
 import pytest
 
 from yoke.agent.truncate import DEFAULT_MAX_BYTES
-from yoke.mcp.client import McpToolInfo
-from yoke.mcp.client import McpClientError
-from yoke.mcp.client import StdioMcpClient
-from yoke.mcp.config import McpConfig
-from yoke.mcp.config import McpServerConfig
-from yoke.mcp.config import load_mcp_config
+from yoke.mcp.client import McpClientError, McpToolInfo, StdioMcpClient
+from yoke.mcp.config import McpConfig, McpServerConfig, load_mcp_config
 from yoke.mcp.http_client import StreamableHttpClient
 from yoke.mcp.manager import McpManager
 
@@ -29,11 +23,11 @@ class FakeClient:
 
     def __init__(
         self,
-        result: dict[str, Any] | None = None,
+        result: Mapping[str, object] | None = None,
         *,
         close_error: BaseException | None = None,
     ) -> None:
-        self.result = result or {}
+        self.result = dict(result or {})
         self.close_error = close_error
         self.closed = False
 
@@ -44,10 +38,10 @@ class FakeClient:
     def call_tool(
         self,
         name: str,
-        arguments: dict[str, Any],
+        arguments: Mapping[str, object],
         *,
         cancel_requested=None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         del name, arguments, cancel_requested
         return self.result
 
@@ -287,13 +281,14 @@ class ConcurrentFakeClient(FakeClient):
         self.max_active = 0
         self._active_lock = threading.Lock()
 
+    @override
     def call_tool(
         self,
         name: str,
-        arguments: dict[str, Any],
+        arguments: Mapping[str, object],
         *,
         cancel_requested=None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         del name, arguments, cancel_requested
         with self._active_lock:
             self.active += 1
@@ -362,13 +357,14 @@ class BlockingFakeClient(FakeClient):
         self.started = started
         self.release = release
 
+    @override
     def call_tool(
         self,
         name: str,
-        arguments: dict[str, Any],
+        arguments: Mapping[str, object],
         *,
         cancel_requested=None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         del name, arguments, cancel_requested
         self.started.set()
         assert self.release.wait(timeout=2)

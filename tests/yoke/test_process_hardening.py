@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 import os
+from collections.abc import Iterator
 
 import pytest
 
-from yoke.agent.tools.command_process import CommandProcessManager
+from yoke.agent.tools.command_process import (
+    CommandProcessManager,
+    spawn,
+)
 from yoke.agent.tools.command_process import (
     input as stdin_delivery,
-    spawn,
 )
 
 

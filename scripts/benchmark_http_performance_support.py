@@ -8,25 +8,22 @@ before/after changes on the same machine without requiring a user's sessions.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
 import os
-from pathlib import Path
 import queue
 import shutil
 import subprocess
-from threading import Thread
 import time
+from dataclasses import dataclass
+from pathlib import Path
+from threading import Thread
 from typing import Any
-from urllib.request import Request
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
-from yoke.agent.models import ConversationEntry
-from yoke.agent.models import Message
+from yoke.agent.models import ConversationEntry, Message
 from yoke.session import SessionStore
 from yoke.session.events import SessionEventJournal
 from yoke.session.legacy.importer import import_legacy_sessions
-
 
 TOKEN = "yoke-perf-benchmark"
 
@@ -302,7 +299,7 @@ def _request(port: int, path: str) -> Timing:
     url = f"http://127.0.0.1:{port}{path}"
     request = Request(url, headers={"Authorization": f"Bearer {TOKEN}"})
     start = time.perf_counter()
-    with urlopen(request, timeout=180) as response:  # noqa: S310
+    with urlopen(request, timeout=180) as response:
         body = response.read()
         status = response.status
     return Timing(
@@ -332,7 +329,7 @@ def _json_request(
         },
     )
     start = time.perf_counter()
-    with urlopen(request, timeout=180) as response:  # noqa: S310
+    with urlopen(request, timeout=180) as response:
         body = response.read()
         status = response.status
     return Timing(

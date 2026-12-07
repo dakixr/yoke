@@ -4,10 +4,11 @@ import pytest
 
 from yoke.agent.loop import RuntimeAgent
 from yoke.agent.models import Message
+from yoke.ai.providers.base import ProviderDefaults
 from yoke.session.workspace import promote_session_turn
 
 
-class Provider:
+class Provider(ProviderDefaults):
     def complete(self, messages, tools):
         return Message.assistant("finished answer")
 

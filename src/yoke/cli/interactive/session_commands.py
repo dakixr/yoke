@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
 
 from yoke.agent.models import Message
+from yoke.cli.backend.daemon import DaemonActiveSession, DaemonSessionBackend
 from yoke.cli.render import print_scrollback_notice
-from yoke.cli.backend.daemon import DaemonActiveSession
-from yoke.cli.backend.daemon import DaemonSessionBackend
+
+if TYPE_CHECKING:
+    from rich.console import Console
 
 
 def handle_pin_session(
@@ -21,7 +24,7 @@ def handle_pin_session(
 
 
 def print_session_info(
-    console,
+    console: Console,
     active_session: DaemonActiveSession,
     *,
     backend: DaemonSessionBackend,

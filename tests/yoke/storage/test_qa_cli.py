@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-# ruff: noqa: S101
-
 import sqlite3
 from io import StringIO
 from pathlib import Path
@@ -12,6 +10,7 @@ from typing import Any, cast
 import pytest
 from typer.testing import CliRunner
 
+from tests.yoke.cli.terminal_daemon_support import terminal as terminal
 from tests.yoke.cli.test_cli_model_switching import SwitchableProvider
 from yoke.agent.loop import RuntimeAgent
 from yoke.agent.models import Message
@@ -19,7 +18,6 @@ from yoke.cli.config import CLIArgs
 from yoke.cli.db_app import db_app
 from yoke.cli.interactive.model_commands import _switch_model
 from yoke.cli.render import build_console
-from tests.yoke.cli.terminal_daemon_support import terminal as terminal
 
 
 def _daemon_turn_save_failure(tmp_path, monkeypatch, terminal, caplog, *, full):

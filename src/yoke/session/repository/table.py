@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
-from copy import deepcopy
 from collections.abc import Callable, Generator, Iterable, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -30,8 +30,7 @@ from yoke.session.repository.rows import (
     row_rev,
 )
 from yoke.session.repository.utils import parse_timestamp
-from yoke.storage import Database
-from yoke.storage import search
+from yoke.storage import Database, search
 from yoke.storage.blob_codec import prepare_blob
 from yoke.storage.entry_transform import strip_usage_raw
 
@@ -199,9 +198,8 @@ class SessionTable:
         record: SessionRecord,
         *,
         existing: SessionRecord,
-        appended: Sequence[ConversationEntry] | None,
     ) -> int:
-        """Persist a save: append when proven, otherwise rewrite the entries.
+        """Persist a save: append a proven suffix, otherwise rewrite the entries.
 
         Only metadata fields that differ from ``existing`` are written, so a
         concurrent title or pin edit by another process is not overwritten.
@@ -209,16 +207,10 @@ class SessionTable:
         with self.database.write() as connection:
             state = _state(connection, record.id)
             if state is None:
-                return _insert_record(
-                    connection,
-                    record,
-                    [*record.conversation_entries, *(appended or ())],
-                )
+                return _insert_record(connection, record, record.conversation_entries)
             rev = state.rev + 1
-            new: Sequence[ConversationEntry] | None = appended
-            if new is None and _extends(
-                existing.conversation_entries, record.conversation_entries
-            ):
+            new: Sequence[ConversationEntry] | None = None
+            if _extends(existing.conversation_entries, record.conversation_entries):
                 new = record.conversation_entries[len(existing.conversation_entries) :]
             updates: dict[str, object] = {}
             if new is None:

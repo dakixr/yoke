@@ -4,13 +4,12 @@ Fixtures contain actual attempts, delays, telemetry and terminal exceptions.
 Only request IDs, clock timings and usage counters are omitted from Codex logs.
 """
 
-# ruff: noqa: S101
 from __future__ import annotations
 
 import json
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import httpx
 import pytest
@@ -19,6 +18,7 @@ from websockets.exceptions import ConnectionClosedError, InvalidStatus
 from websockets.frames import Close
 from websockets.http11 import Response
 
+from tests.yoke.ai.providers.transport_support import _provider, _response
 from yoke.agent.models import Message, ToolCall, ToolFunction
 from yoke.ai.providers.base import provider_event_handler
 from yoke.ai.providers.codex.subscription import (
@@ -26,8 +26,6 @@ from yoke.ai.providers.codex.subscription import (
     OAuthCredentials,
 )
 from yoke.ai.providers.codex.websocket.config import CodexWebSocketTimeoutError
-
-from tests.yoke.ai.providers.transport_support import _provider, _response
 
 # Shared HTTP retry policy and its per-provider wrappers are covered by
 # test_shared_transport; these traces keep one representative HTTP transport,
@@ -63,6 +61,7 @@ FIXTURE = Path(__file__).with_name("fixtures") / "retry_behavior.json"
 
 
 class TimeoutStream(httpx.SyncByteStream):
+    @override
     def __iter__(self) -> Iterator[bytes]:
         yield b"data: "
         raise httpx.ReadTimeout("idle timeout")

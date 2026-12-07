@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import override
 
-from pydantic import Field
-from pydantic import PrivateAttr
+from pydantic import Field, PrivateAttr
 
-from yoke.agent.models import AgentContext
-from yoke.agent.models import Message
+from yoke.agent.models import AgentContext, Message
 from yoke.agent.prompting import render_active_skill_message
 from yoke.agent.skills.activation import activate_skills
 from yoke.agent.skills.registry import SkillRegistry
@@ -28,6 +27,7 @@ class SkillTool(LocalTool):
 
     _registry: SkillRegistry = PrivateAttr()
 
+    @override
     def _bind_context(self, **context: object) -> None:
         super()._bind_context(**context)
         registry = context.get("skill_registry")
@@ -35,6 +35,7 @@ class SkillTool(LocalTool):
             raise ValueError("skill_registry is required for SkillTool")
         self._registry = registry
 
+    @override
     def execute(self) -> dict[str, object]:
         """Process load requests and return the updated skill set."""
         return {
@@ -45,6 +46,7 @@ class SkillTool(LocalTool):
             "active": [],
         }
 
+    @override
     def apply_result(
         self,
         context: AgentContext,
@@ -65,6 +67,7 @@ class SkillTool(LocalTool):
         result["missing"] = activation.missing
         result["active"] = activation.active_payload()
 
+    @override
     def pending_context_messages(
         self,
         result: dict[str, object],

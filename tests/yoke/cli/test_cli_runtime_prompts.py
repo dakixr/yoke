@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-
-from yoke.cli.config import CLIArgs
 from yoke.cli.backend.startup import run_daemon_cli
+from yoke.cli.config import CLIArgs
+
+from .support import CaptureStream
 from .terminal_daemon_support import (
     terminal as terminal,
 )
-
-from .support import CaptureStream
 
 
 def test_cli_reads_headless_prompt_from_stdin(monkeypatch, terminal) -> None:

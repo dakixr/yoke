@@ -3,27 +3,23 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from typing import ClassVar
+from typing import override
 
 from pydantic import BaseModel
 
-from yoke.agent.models import Message
-from yoke.agent.models import TokenUsage
+from yoke.agent.models import Message, TokenUsage
+from yoke.ai.providers.base import ProviderDefaults
 from yoke.ai.providers.usage_context import (
     current_usage_metric_context,
+    usage_metric_context,
 )
-from yoke.ai.providers.usage_context import usage_metric_context
-from yoke.ai.sdk import Agent
-from yoke.ai.sdk import BatchTask
-from yoke.ai.sdk import RunConfig
-from yoke.ai.sdk import complete
-from yoke.ai.sdk import run_many
+from yoke.ai.sdk import Agent, BatchTask, RunConfig, complete, run_many
 
 
-class UsageProvider:
+class UsageProvider(ProviderDefaults):
     provider_name = "test-provider"
-    supports_image_inputs: ClassVar[bool] = False
-    max_images_per_message: ClassVar[int | None] = None
+    supports_image_inputs = False
+    max_images_per_message = None
 
     def complete(
         self, messages: list[Message], tools: list[dict[str, object]]
@@ -47,6 +43,7 @@ class StructuredAnswer(BaseModel):
 class StructuredUsageProvider(UsageProvider):
     calls = 0
 
+    @override
     def complete(
         self, messages: list[Message], tools: list[dict[str, object]]
     ) -> Message:

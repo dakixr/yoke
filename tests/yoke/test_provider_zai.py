@@ -1,20 +1,20 @@
-# ruff: noqa: D100,D103,S101
-
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
+from pathlib import Path
 from typing import cast
 
 import httpx
 import pytest
 
-from yoke.agent.models import Message
-from yoke.agent.models import ToolCall
-from yoke.agent.models import ToolFunction
-from yoke.ai.providers.zai import ZAIConfig
-from yoke.ai.providers.zai import ZAIProvider
-from yoke.ai.providers.zai import register_provider
+from yoke.agent.models import Message, ToolCall, ToolFunction
+from yoke.ai.providers.base import (
+    ProviderError,
+    ProviderRateLimitError,
+    ProviderServerError,
+)
+from yoke.ai.providers.plugins import ProviderPluginContext
+from yoke.ai.providers.zai import ZAIConfig, ZAIProvider, register_provider
 
 
 def _sse_response(
@@ -48,7 +48,9 @@ def _sse_response(
 
 def test_zai_register_provider_honors_context_reasoning_effort() -> None:
     provider = register_provider(
-        SimpleNamespace(
+        ProviderPluginContext(
+            name="zai",
+            home=Path("unused-home"),
             env={"ZAI_API_KEY": "test"},
             model="glm-5.3-flash",
             reasoning_effort="high",
@@ -59,6 +61,54 @@ def test_zai_register_provider_honors_context_reasoning_effort() -> None:
         assert provider.config.reasoning_effort == "high"
     finally:
         provider.close()
+
+
+def test_zai_stream_preserves_text_with_malformed_tool_call() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        chunk = {"choices": [{"delta": {"content": "answer", "tool_calls": [None]}}]}
+        return httpx.Response(
+            200, content=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n"
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        provider = ZAIProvider(ZAIConfig(api_key="test"), http_client=client)
+        result = provider.complete([Message.user("hello")], [])
+
+    assert result.content == "answer"
+    assert result.tool_calls == []
+
+
+@pytest.mark.parametrize(
+    ("status", "error_type", "message"),
+    [
+        (429, ProviderRateLimitError, "ZAI request failed after 3 attempts: try later"),
+        (503, ProviderServerError, "ZAI request failed after 3 attempts: try later"),
+        (None, ProviderError, "ZAI request timed out after 3 attempts."),
+    ],
+)
+def test_zai_exhausted_retries_report_attempt_count(
+    status: int | None, error_type: type[ProviderError], message: str
+) -> None:
+    attempts = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if status is None:
+            raise httpx.ReadTimeout("no bytes", request=request)
+        return httpx.Response(status, json={"message": "try later"})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        provider = ZAIProvider(
+            ZAIConfig(api_key="test", max_retries=2),
+            http_client=client,
+            sleep=lambda _delay: None,
+        )
+        with pytest.raises(error_type) as caught:
+            provider.complete([Message.user("hello")], [])
+
+    assert attempts == 3
+    assert str(caught.value) == message
 
 
 def test_zai_provider_sends_thinking_object_for_selected_effort() -> None:
@@ -418,6 +468,6 @@ def test_zai_provider_raises_on_empty_streaming_completion() -> None:
     client = httpx.Client(transport=httpx.MockTransport(handler))
     provider = ZAIProvider(ZAIConfig(api_key="test"), http_client=client)
 
-    with pytest.raises(Exception):  # noqa: PT011
+    with pytest.raises(ProviderError):
         provider.complete([Message.user("hello")], [])
     provider.close()

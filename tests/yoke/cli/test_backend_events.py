@@ -5,10 +5,11 @@ from itertools import takewhile
 
 import pytest
 
+from yoke.agent.loop.agent import RuntimeAgent
 from yoke.cli.backend.events import (
+    PUBLIC_AGENT_EVENTS,
     EventStream,
     EventSubscriptions,
-    PUBLIC_AGENT_EVENTS,
     agent_event,
     event_from_sse,
 )
@@ -16,9 +17,8 @@ from yoke.cli.backend.models import TurnSuccess
 from yoke.cli.interactive.turn_stream import render_turn_events
 from yoke.cli.render import InteractiveRenderer
 
-from .terminal_daemon_support import terminal as terminal
 from .support import RecordingProvider
-from yoke.agent.loop.agent import RuntimeAgent
+from .terminal_daemon_support import terminal as terminal
 
 
 def test_subscription_preserves_order_and_closes_after_queued_events():

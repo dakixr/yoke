@@ -1,13 +1,19 @@
 """An SSE gap must refresh observers without cancelling admitted work."""
 
 import asyncio
+from typing import override
+
 import httpx
 import pytest
 
 from tests.yoke.acp.test_bridge import FixtureNative
 from yoke.acp.input_turn import InputTurn
 from yoke.acp.native import NativeClient, NativeStreamResync
-from yoke.acp.observation.hub import NativeEventHub
+from yoke.acp.observation.hub import (
+    NativeEventHub,
+    StreamConnected,
+    StreamDisconnected,
+)
 from yoke.acp.state import ActiveTurn
 
 
@@ -20,6 +26,7 @@ def test_hub_refreshes_snapshots_immediately_after_resync():
         received = []
 
         class Stream(httpx.AsyncByteStream):
+            @override
             async def __aiter__(self):
                 yield b'data: {"type":"server.connected"}\n\n'
                 if calls == 1:
@@ -41,7 +48,7 @@ def test_hub_refreshes_snapshots_immediately_after_resync():
 
         async def observe(event):
             received.append(event)
-            if event is None and calls == 2:
+            if isinstance(event, StreamConnected) and event.reconnected:
                 refreshed.set()
 
         try:
@@ -49,7 +56,7 @@ def test_hub_refreshes_snapshots_immediately_after_resync():
             await asyncio.wait_for(hub.ready.wait(), 1)
             gap.set()
             await asyncio.wait_for(refreshed.wait(), 3)
-            assert {"type": "__disconnected__"} in received
+            assert StreamDisconnected() in received
             assert calls == 2
         finally:
             await hub.close()
@@ -64,6 +71,7 @@ def test_prompt_resync_recovers_history_and_answer_without_readmission(
 ):
     async def scenario():
         class InputNative(FixtureNative):
+            @override
             async def respond(self, request):
                 if request.url.path.endswith("/input"):
                     self.calls.append((request.method, "session/native-id/input"))

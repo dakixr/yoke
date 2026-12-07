@@ -6,7 +6,7 @@ import asyncio
 import json
 import os
 import unittest
-from typing import Any
+from typing import Any, override
 
 import httpx
 from acp import RequestError
@@ -41,6 +41,7 @@ class FixtureNative(NativeClient):
             "reasoningEffort": "high",
         }
 
+    @override
     async def events(
         self,
         queue: asyncio.Queue[dict[str, Any]],
@@ -116,9 +117,7 @@ class FixtureNative(NativeClient):
             data = session
         elif path == "session/native-id":
             data = session
-        elif path == "session/active":
-            data = {}
-        elif path.endswith("/client"):
+        elif path == "session/active" or path.endswith("/client"):
             data = {}
         elif path.endswith(("/permission", "/question")):
             data = []
@@ -239,6 +238,7 @@ class FixtureNative(NativeClient):
 
 
 class BridgeTests(unittest.IsolatedAsyncioTestCase):
+    @override
     async def asyncSetUp(self) -> None:
         self.native = FixtureNative()
         self.agent = YokeAcpAgent(self.native)
@@ -247,8 +247,24 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         await self.agent.new_session(os.getcwd())
         self.updates.clear()
 
+    @override
     async def asyncTearDown(self) -> None:
         await self.agent.close()
+
+    async def request_permission(
+        self,
+        session_id: str,
+        tool_call: dict[str, object],
+        options: list[s.PermissionOption],
+    ) -> s.RequestPermissionResponse:
+        return s.RequestPermissionResponse.model_validate(
+            {"outcome": {"outcome": "cancelled"}}
+        )
+
+    async def create_elicitation(
+        self, message: str, mode: s.ElicitationFormSessionMode
+    ) -> s.CreateElicitationResponse:
+        return s.CancelElicitationResponse(action="cancel")
 
     async def session_update(self, session_id: str, update: dict[str, Any]) -> None:
         s.SessionNotification.model_validate(

@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 
 from yoke.session.queue import has_queued_prompts, queue_work_sessions
 
-
 if TYPE_CHECKING:
     from yoke.http.runtime.registry import SessionRuntimeRegistry
     from yoke.session import SessionStore

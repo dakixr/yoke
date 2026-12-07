@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import contextlib
-import secrets
 import time
 from collections.abc import Callable
+from typing import override
 
 import httpx
 
@@ -20,6 +20,7 @@ from yoke.ai.providers.base import (
     ProviderServerError,
 )
 from yoke.ai.providers.codex.cache import build_prompt_cache_key
+from yoke.ai.providers.codex.transport import CodexRequestSession, compute_codex_delay
 from yoke.ai.providers.http_retry import (
     RetryDecision,
     StreamProgress,
@@ -78,22 +79,25 @@ class CodexSubscriptionProvider[ConfigT: CodexSubscriptionConfig](
             reasoning_effort=self.config.reasoning_effort,
         )
         self._sleep = sleep or time.sleep
-        self._active_auth_profile: str | None = None
-        self._last_logged_auth_profile: str | None = None
+        self._active_auth_profile = None
+        self._last_logged_auth_profile = None
         self._prompt_cache_key = self._new_prompt_cache_key()
-        self._turn_state: str | None = None
+        self._turn_state = None
         self._owns_client = http_client is None
         self._client = http_client or self._new_client()
 
+    @override
     def _new_client(self) -> httpx.Client:
         return httpx.Client(
             timeout=self.config.timeout_seconds,
             verify=tls_verification_enabled(),
         )
 
+    @override
     def _fork_client(self) -> httpx.Client | None:
         return None if self._owns_client else self._client
 
+    @override
     def list_models(self) -> list[ProviderModelInfo]:
         return [model.model_copy(deep=True) for model in MODEL_CATALOG]
 
@@ -110,7 +114,7 @@ class CodexSubscriptionProvider[ConfigT: CodexSubscriptionConfig](
                 self._active_auth_profile = profile_name
                 self._log_auth_profile_change("accounts_dir", profile_name)
                 return credentials
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - accounts-dir failures fall back to auth_path credentials
                 self._log_event(
                     "auth_fallback",
                     from_source="accounts_dir",
@@ -132,25 +136,24 @@ class CodexSubscriptionProvider[ConfigT: CodexSubscriptionConfig](
         self._log_event("token_refresh_start", auth_source="auth_path")
         return storage.refresh_oauth_with_lock(
             OAUTH_PROVIDER_ID,
-            lambda current: refresh_openai_codex_token(current),
+            refresh_openai_codex_token,
         )
 
     def _recover_invalid_oauth_credentials(
         self,
         *,
-        auth_profile: str | None,
-        request_id: str,
+        session: CodexRequestSession,
         attempt: int,
         detail: str,
-        request_metrics: dict[str, object],
     ) -> OAuthCredentials | None:
+        auth_profile = session.auth_profile
         self._log_event(
             "auth_invalidated",
-            request_id=request_id,
+            request_id=session.request_id,
             attempt=attempt,
             auth_profile=auth_profile,
             detail=detail,
-            **request_metrics,
+            **session.metrics,
         )
         self._clear_selection_cache(reason="invalid_oauth_token")
 
@@ -159,16 +162,14 @@ class CodexSubscriptionProvider[ConfigT: CodexSubscriptionConfig](
 
         if self.config.accounts_dir.expanduser().exists():
             try:
-                credentials = self._fresh_credentials()
-            except Exception as exc:
+                return self._fresh_credentials()
+            except Exception as exc:  # noqa: BLE001 - accounts-dir failures fall back to auth_path credentials
                 self._log_event(
                     "auth_fallback",
                     from_source="accounts_dir",
                     to_source="auth_path",
                     reason=exception_summary(exc),
                 )
-            else:
-                return credentials
 
         self._delete_fallback_auth()
         storage = AuthStorage(self.config.auth_path)
@@ -206,8 +207,6 @@ class CodexSubscriptionProvider[ConfigT: CodexSubscriptionConfig](
         return f"{base_url}/codex/responses"
 
     def _backoff_seconds(self, attempt: int, retry_after: float | None = None) -> float:
-        # Honor the server's full Retry-After, as main did; only computed
-        # backoff is capped.
         if retry_after is not None:
             return retry_after
         return backoff_seconds(
@@ -218,11 +217,10 @@ class CodexSubscriptionProvider[ConfigT: CodexSubscriptionConfig](
         )
 
     def _clear_selection_cache(self, *, reason: str = "rate_limit") -> None:
-        """Clear the cached profile selection to force account rotation on the next credential fetch."""
+        """Clear cached profile selection to force account rotation on next fetch."""
         self._turn_state = None
-        selection_path = self.config.selection_path.expanduser()
         with contextlib.suppress(FileNotFoundError):
-            selection_path.unlink()
+            self.config.selection_path.expanduser().unlink()
         self._log_event("account_rotation", reason=reason)
 
     def _delete_account_profile(self, profile_name: str) -> None:
@@ -256,35 +254,12 @@ class CodexSubscriptionProvider[ConfigT: CodexSubscriptionConfig](
             auth_profile=auth_profile,
         )
 
-    def _log_request_failure(
-        self,
-        request_id: str,
-        started: float,
-        attempt: int,
-        exc: Exception,
-        auth_profile: str | None,
-        request_metrics: dict[str, object],
-    ) -> None:
-        self._log_event(
-            "request_error",
-            request_id=request_id,
-            attempt=attempt,
-            duration_seconds=round(time.monotonic() - started, 3),
-            error=exception_summary(exc),
-            status_code=exc.status_code if isinstance(exc, ProviderError) else None,
-            auth_profile=auth_profile,
-            **request_metrics,
-        )
-
     def _log_event(self, event: str, **fields: object) -> None:
         log_provider_event(self.config.logs_dir, self.provider_name, event, **fields)
 
     def generate_image(self, *, prompt: str) -> str:
         """Generate an image through Codex's hosted Responses image tool."""
-        return self._generate_hosted_image(
-            prompt=prompt,
-            reference_image_urls=[],
-        )
+        return self._generate_hosted_image(prompt=prompt, reference_image_urls=[])
 
     def edit_image(self, *, prompt: str, image_urls: list[str]) -> str:
         """Generate an edited image using reference image data URLs."""
@@ -293,8 +268,7 @@ class CodexSubscriptionProvider[ConfigT: CodexSubscriptionConfig](
                 "Codex image edit requires at least one reference image."
             )
         return self._generate_hosted_image(
-            prompt=prompt,
-            reference_image_urls=image_urls,
+            prompt=prompt, reference_image_urls=image_urls
         )
 
     def _generate_hosted_image(
@@ -302,8 +276,7 @@ class CodexSubscriptionProvider[ConfigT: CodexSubscriptionConfig](
     ) -> str:
         credentials = self._fresh_credentials()
         payload = self._hosted_image_payload(
-            prompt=prompt,
-            reference_image_urls=reference_image_urls,
+            prompt=prompt, reference_image_urls=reference_image_urls
         )
         with self._client.stream(
             "POST",
@@ -329,6 +302,7 @@ class CodexSubscriptionProvider[ConfigT: CodexSubscriptionConfig](
             prompt_cache_key=self._prompt_cache_key,
         )
 
+    @override
     def _complete_impl(
         self,
         messages: list[Message],
@@ -336,35 +310,21 @@ class CodexSubscriptionProvider[ConfigT: CodexSubscriptionConfig](
         *,
         cancel_requested: Callable[[], bool],
     ) -> Message:
-        request_started = time.monotonic()
-        request_id = secrets.token_hex(8)
-        metrics = self._request_log_metrics(messages, tools)
         credentials = self._fresh_credentials()
-        auth_profile = self._active_auth_profile
+        session = CodexRequestSession.start(
+            metrics=self._request_log_metrics(messages, tools),
+            auth_profile=self._active_auth_profile,
+            log_event=self._log_event,
+        )
         payload = self._request_payload(messages, tools)
         headers = self._request_headers(credentials)
         progress: StreamProgress | None = None
         http_status: int | None = None
 
-        def log_retry(
-            number: int,
-            reason: str,
-            delay: float,
-            retry_after: float | None,
-            status: int | None = None,
-        ) -> None:
-            fields: dict[str, object] = dict(
-                request_id=request_id,
-                attempt=number,
-                wait_seconds=delay,
-                retry_after_used=retry_after is not None,
-                reason=reason,
-                auth_profile=auth_profile,
-                **metrics,
-            )
-            if status is not None:
-                fields["status_code"] = status
-            self._log_event("request_retry", **fields)
+        def refresh_headers(new_credentials: OAuthCredentials) -> None:
+            nonlocal headers
+            session.auth_profile = self._active_auth_profile
+            headers = self._request_headers(new_credentials)
 
         def attempt(number: int) -> Message:
             nonlocal progress, http_status
@@ -386,154 +346,25 @@ class CodexSubscriptionProvider[ConfigT: CodexSubscriptionConfig](
                     cancel_requested=cancel_requested,
                     turn_state_updated=self._set_turn_state,
                 )
-                usage = message.usage
-                self._log_event(
-                    "request_success",
-                    request_id=request_id,
-                    attempt=number,
-                    duration_seconds=round(time.monotonic() - request_started, 3),
-                    tool_call_count=len(message.tool_calls or []),
-                    input_tokens=usage.input_tokens if usage else None,
-                    output_tokens=usage.output_tokens if usage else None,
-                    total_tokens=usage.total_tokens if usage else None,
-                    auth_profile=auth_profile,
-                    **metrics,
-                )
+                session.log_success("request_success", number, message)
                 return message
 
         def classify(error: Exception, number: int) -> RetryDecision:
-            nonlocal credentials, auth_profile, headers
-            delay = 0.0
-            if number < self.config.max_retries and isinstance(
+            decision = self._classify_http_error(
                 error,
-                ProviderRateLimitError | ProviderServerError | httpx.TimeoutException,
+                number,
+                session=session,
+                http_status=http_status,
+                stream_started=progress is not None and progress.started,
+                cancel_requested=cancel_requested,
+                refresh_headers=refresh_headers,
+            )
+            if (
+                decision.delay is not None
+                and not decision.recover
+                and number >= self.config.max_retries
             ):
-                retry_after = (
-                    error.retry_after_seconds
-                    if isinstance(error, ProviderRateLimitError)
-                    else None
-                )
-                delay = self._backoff_seconds(number, retry_after)
-
-            def log_cancelled() -> None:
-                self._log_event(
-                    "request_cancelled",
-                    request_id=request_id,
-                    attempt=number,
-                    duration_seconds=round(time.monotonic() - request_started, 3),
-                    auth_profile=auth_profile,
-                    **metrics,
-                )
-
-            if isinstance(error, ProviderRateLimitError):
-
-                def rate_limit() -> None:
-                    nonlocal credentials, auth_profile, headers
-                    self._clear_selection_cache()
-                    credentials = self._fresh_credentials()
-                    auth_profile = self._active_auth_profile
-                    headers = self._request_headers(credentials)
-                    log_retry(
-                        number,
-                        "rate_limited"
-                        if http_status is not None
-                        else "stream_rate_limited",
-                        delay,
-                        error.retry_after_seconds,
-                        http_status,
-                    )
-
-                decision = RetryDecision(
-                    error,
-                    delay,
-                    before_retry=rate_limit,
-                    on_backoff_cancel=log_cancelled
-                    if http_status is not None
-                    else None,
-                )
-            elif isinstance(error, ProviderServerError):
-                # Preserve the historic terminal HTTP failure log emitted by
-                # the stream-error handler once the HTTP budget is exhausted.
-                reason = (
-                    "server_error" if http_status is not None else "stream_server_error"
-                )
-                decision = RetryDecision(
-                    error,
-                    delay,
-                    before_retry=lambda: log_retry(
-                        number, reason, delay, None, error.status_code
-                    ),
-                    on_backoff_cancel=log_cancelled
-                    if http_status is not None
-                    else None,
-                )
-            elif isinstance(error, httpx.TimeoutException):
-                if cancel_requested():
-                    return RetryDecision(ProviderCancelledError())
-                if progress is not None and progress.started:
-                    return RetryDecision(
-                        ProviderError(
-                            "Codex stream interrupted after response bytes were received."
-                        )
-                    )
-                mapped = ProviderError("Codex request timed out.")
-                decision = RetryDecision(
-                    mapped,
-                    delay,
-                    before_retry=lambda: log_retry(number, "timeout", delay, None),
-                )
-            elif isinstance(error, ProviderCancelledError):
-                self._log_event(
-                    "request_cancelled",
-                    request_id=request_id,
-                    attempt=number,
-                    duration_seconds=round(time.monotonic() - request_started, 3),
-                    auth_profile=auth_profile,
-                    **metrics,
-                )
-                return RetryDecision(error)
-            elif isinstance(error, httpx.RequestError):
-                if cancel_requested():
-                    return RetryDecision(ProviderCancelledError())
-                mapped = ProviderError(f"Codex request failed: {error}")
-                self._log_request_failure(
-                    request_id, request_started, number, mapped, auth_profile, metrics
-                )
-                return RetryDecision(mapped)
-            elif isinstance(error, ProviderError) and http_status is not None:
-                detail = str(error).removeprefix("Codex request failed: ")
-                if is_invalid_oauth_token_error(detail):
-                    recovered = self._recover_invalid_oauth_credentials(
-                        auth_profile=auth_profile,
-                        request_id=request_id,
-                        attempt=number,
-                        detail=detail,
-                        request_metrics=metrics,
-                    )
-                    if recovered is not None and number < self.config.max_retries:
-                        credentials = recovered
-                        auth_profile = self._active_auth_profile
-                        headers = self._request_headers(credentials)
-                        return RetryDecision(
-                            error,
-                            0.0,
-                            recover=True,
-                            before_retry=lambda: log_retry(
-                                number, "invalid_oauth_token", 0.0, None, http_status
-                            ),
-                        )
-                return RetryDecision(error)
-            else:
-                return RetryDecision(error)
-            if number >= self.config.max_retries:
-                self._log_request_failure(
-                    request_id,
-                    request_started,
-                    number,
-                    decision.error,
-                    auth_profile,
-                    metrics,
-                )
+                session.log_error(number, decision.error)
             return decision
 
         return run_with_retry(
@@ -545,9 +376,133 @@ class CodexSubscriptionProvider[ConfigT: CodexSubscriptionConfig](
             check_cancel=False,
         )
 
+    def _classify_http_error(
+        self,
+        error: Exception,
+        attempt: int,
+        *,
+        session: CodexRequestSession,
+        http_status: int | None,
+        stream_started: bool,
+        cancel_requested: Callable[[], bool],
+        refresh_headers: Callable[[OAuthCredentials], None],
+    ) -> RetryDecision:
+        delay = compute_codex_delay(
+            error,
+            attempt,
+            max_retries=self.config.max_retries,
+            backoff=self._backoff_seconds,
+        )
+        on_cancel = (
+            (lambda: session.log_cancelled(attempt))
+            if http_status is not None
+            else None
+        )
+        if isinstance(error, ProviderRateLimitError):
+
+            def on_rate_limit() -> None:
+                self._clear_selection_cache()
+                refresh_headers(self._fresh_credentials())
+                reason = (
+                    "rate_limited" if http_status is not None else "stream_rate_limited"
+                )
+                session.log_retry(
+                    attempt,
+                    reason,
+                    delay,
+                    status_code=http_status,
+                    retry_after_used=error.retry_after_seconds is not None,
+                )
+
+            return RetryDecision(
+                error, delay, before_retry=on_rate_limit, on_backoff_cancel=on_cancel
+            )
+        if isinstance(error, ProviderServerError):
+            reason = (
+                "server_error" if http_status is not None else "stream_server_error"
+            )
+            return RetryDecision(
+                error,
+                delay,
+                before_retry=lambda: session.log_retry(
+                    attempt,
+                    reason,
+                    delay,
+                    status_code=error.status_code,
+                    retry_after_used=False,
+                ),
+                on_backoff_cancel=on_cancel,
+            )
+        if isinstance(error, httpx.TimeoutException):
+            if cancel_requested():
+                return RetryDecision(ProviderCancelledError())
+            if stream_started:
+                return RetryDecision(
+                    ProviderError(
+                        "Codex stream interrupted after response bytes were received."
+                    )
+                )
+            return RetryDecision(
+                ProviderError("Codex request timed out."),
+                delay,
+                before_retry=lambda: session.log_retry(
+                    attempt, "timeout", delay, retry_after_used=False
+                ),
+            )
+        return self._classify_http_terminal_error(
+            error,
+            attempt,
+            session=session,
+            http_status=http_status,
+            cancel_requested=cancel_requested,
+            refresh_headers=refresh_headers,
+        )
+
+    def _classify_http_terminal_error(
+        self,
+        error: Exception,
+        attempt: int,
+        *,
+        session: CodexRequestSession,
+        http_status: int | None,
+        cancel_requested: Callable[[], bool],
+        refresh_headers: Callable[[OAuthCredentials], None],
+    ) -> RetryDecision:
+        if isinstance(error, ProviderCancelledError):
+            session.log_cancelled(attempt)
+            return RetryDecision(error)
+        if isinstance(error, httpx.RequestError):
+            if cancel_requested():
+                return RetryDecision(ProviderCancelledError())
+            mapped = ProviderError(f"Codex request failed: {error}")
+            session.log_error(attempt, mapped)
+            return RetryDecision(mapped)
+        if isinstance(error, ProviderError) and http_status is not None:
+            detail = str(error).removeprefix("Codex request failed: ")
+            if is_invalid_oauth_token_error(detail):
+                recovered = self._recover_invalid_oauth_credentials(
+                    session=session, attempt=attempt, detail=detail
+                )
+                if recovered is not None and attempt < self.config.max_retries:
+                    refresh_headers(recovered)
+                    return RetryDecision(
+                        error,
+                        0.0,
+                        recover=True,
+                        before_retry=lambda: session.log_retry(
+                            attempt,
+                            "invalid_oauth_token",
+                            0.0,
+                            status_code=http_status,
+                            retry_after_used=False,
+                        ),
+                    )
+        return RetryDecision(error)
+
     def _set_turn_state(self, value: str) -> None:
         self._turn_state = value
 
+    @override
     def start_turn(self) -> None:
         """Clear Codex routing metadata at a logical user-turn boundary."""
         self._turn_state = None
@@ -555,6 +510,7 @@ class CodexSubscriptionProvider[ConfigT: CodexSubscriptionConfig](
     def _new_prompt_cache_key(self) -> str:
         return build_prompt_cache_key(self.config)
 
+    @override
     def set_session_id(self, session_id: str) -> None:
         self.config.prompt_cache_key = session_id
         self._prompt_cache_key = self._new_prompt_cache_key()

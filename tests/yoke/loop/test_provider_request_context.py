@@ -1,22 +1,29 @@
-# ruff: noqa: D100, D101, D102, D103, S101
-
 from pathlib import Path
+from typing import override
 
-from yoke.agent.compaction import COMPACTION_SUMMARY_PROMPT
-from yoke.agent.compaction import CompactionPolicy
-from yoke.agent.compaction import force_compact_agent
+import pytest
+
+from yoke.agent.compaction import (
+    COMPACTION_SUMMARY_PROMPT,
+    CompactionPolicy,
+    force_compact_agent,
+)
 from yoke.agent.context import ContextManager
 from yoke.agent.loop import RuntimeAgent
+from yoke.agent.models import (
+    Message,
+    MessageLocalImageContentPart,
+    MessageTextContentPart,
+    ToolCall,
+    ToolFunction,
+)
 from yoke.agent.multimodal import messages_for_provider_capabilities
-from yoke.agent.models import Message
-from yoke.agent.models import MessageLocalImageContentPart
-from yoke.agent.models import MessageTextContentPart
-from yoke.agent.models import ToolCall
-from yoke.agent.models import ToolFunction
-from yoke.ai.providers.base import emit_provider_event
-import pytest
+from yoke.ai.providers.base import ProviderDefaults, emit_provider_event
+
 from .request_state_support import (
     RequestState as ProviderRequestContext,
+)
+from .request_state_support import (
     capture_request_state,
     provider_request_state,
 )
@@ -27,7 +34,7 @@ def _capture_request_state(monkeypatch):
     capture_request_state(monkeypatch)
 
 
-class ContextRecordingProvider:
+class ContextRecordingProvider(ProviderDefaults):
     supports_image_inputs = False
     max_images_per_message = None
 
@@ -56,6 +63,7 @@ def test_compaction_reuses_scope_then_resets_reduced_epoch() -> None:
             self.requests: list[list[Message]] = []
             self.tool_sets: list[list[dict[str, object]]] = []
 
+        @override
         def complete(
             self,
             messages: list[Message],
@@ -116,6 +124,7 @@ def test_messages_only_forced_compaction_preserves_tool_result_projection() -> N
             super().__init__()
             self.requests: list[list[Message]] = []
 
+        @override
         def complete(
             self,
             messages: list[Message],
@@ -137,7 +146,7 @@ def test_messages_only_forced_compaction_preserves_tool_result_projection() -> N
         '{"ok":true,"command":["fd","--print0"],"output":["a.py"],"exit_code":0}'
     )
     tool_result = Message.tool(call.id, canonical)
-    tool_result._provider_result_projection = "fd"
+    tool_result.set_provider_result_projection("fd")
     provider = ProjectionRecordingProvider()
     agent = RuntimeAgent(
         provider=provider,
@@ -171,7 +180,7 @@ def test_messages_only_forced_compaction_preserves_tool_result_projection() -> N
     assert persisted_result.metadata["provider_result_projection"] == "fd"
     assert persisted_result.message is not None
     assert persisted_result.message.content == canonical
-    assert persisted_result.message._provider_result_projection is None
+    assert persisted_result.message.provider_result_projection is None
 
 
 def test_compaction_handoff_uses_the_normal_provider_capability_projection(
@@ -185,6 +194,7 @@ def test_compaction_handoff_uses_the_normal_provider_capability_projection(
             super().__init__()
             self.requests: list[list[Message]] = []
 
+        @override
         def complete(
             self,
             messages: list[Message],
@@ -226,7 +236,7 @@ def test_compaction_handoff_uses_the_normal_provider_capability_projection(
     assert provider.requests[0][-1].content == COMPACTION_SUMMARY_PROMPT
 
 
-class EventEmittingProvider:
+class EventEmittingProvider(ProviderDefaults):
     supports_image_inputs = False
     max_images_per_message = None
 
@@ -275,6 +285,7 @@ def test_compaction_provider_mutation_isolated_from_agent_history() -> None:
     class MutatingCompactionProvider(ContextRecordingProvider):
         supports_image_inputs = True
 
+        @override
         def complete(
             self,
             messages: list[Message],

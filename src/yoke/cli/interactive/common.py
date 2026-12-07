@@ -8,15 +8,21 @@ from threading import Event, RLock, Thread
 from typing import Protocol
 
 from yoke.agent.models import ConversationEntry, Message
-from yoke.cli.backend.session_view import SessionView
-from yoke.cli.image_input import ImageAttachment
+from yoke.cli.backend.daemon import DaemonSessionBackend
 from yoke.cli.backend.models import (
     PendingPrompt as PendingPrompt,
+)
+from yoke.cli.backend.models import (
     TurnFailure as TurnFailure,
+)
+from yoke.cli.backend.models import (
     TurnStopped as TurnStopped,
+)
+from yoke.cli.backend.models import (
     TurnSuccess as TurnSuccess,
 )
-from yoke.cli.backend.daemon import DaemonSessionBackend
+from yoke.cli.backend.session_view import SessionView
+from yoke.cli.image_input import ImageAttachment
 
 COMPACTION_IN_PROGRESS_NOTICE = "Compacting conversation..."
 
@@ -37,6 +43,38 @@ class InputFunc(Protocol):
 @dataclass(slots=True)
 class InputInterrupted:
     """Sentinel for keyboard interruption during input."""
+
+
+@dataclass(frozen=True, slots=True)
+class Idle:
+    """No local turn or compaction worker is active."""
+
+
+@dataclass(frozen=True, slots=True)
+class Running:
+    """A prompt turn worker is running."""
+
+    turn_id: int
+    worker: Thread
+    stop_event: Event
+
+
+@dataclass(frozen=True, slots=True)
+class Compaction:
+    """A background compaction worker is running."""
+
+    worker: Thread
+
+
+@dataclass(frozen=True, slots=True)
+class Stopping:
+    """A turn outcome is finishing after claiming completion."""
+
+    turn_id: int
+    worker: Thread | None = None
+
+
+type TurnPhase = Idle | Running | Compaction | Stopping
 
 
 @dataclass(slots=True)
@@ -68,10 +106,7 @@ class PromptCliState:
     queue_lock: RLock = field(default_factory=RLock, repr=False)
     queue_revision: int = 0
     queue_session_id: str | None = None
-    worker: Thread | None = None
-    turn_handoff_active: bool = False
-    active_stop_request: Event | None = None
-    active_user_message: Message | None = None
+    phase: TurnPhase = field(default_factory=Idle)
     # Rendering identities remain compatible with existing render integrations.
     # Daemon input IDs own modern display fences; neither determines busy.
     active_turn_id: int = 0
@@ -97,6 +132,37 @@ class PromptCliState:
     spinner_index: int = 0
     thinking_effort: str | None = None
     next_editor_text: str | None = None
+
+    @property
+    def worker(self) -> Thread | None:
+        """Return the active background worker thread, if any."""
+        match self.phase:
+            case Idle():
+                return None
+            case (
+                Running(worker=worker)
+                | Compaction(worker=worker)
+                | Stopping(worker=worker)
+            ):
+                return worker
+
+    @worker.setter
+    def worker(self, value: Thread | None) -> None:
+        if value is None:
+            self.phase = Idle()
+        else:
+            self.phase = Running(
+                turn_id=self.active_turn_id,
+                worker=value,
+                stop_event=Event(),
+            )
+
+    @property
+    def active_stop_request(self) -> Event | None:
+        """Return the active turn's stop event when running."""
+        if isinstance(self.phase, Running):
+            return self.phase.stop_event
+        return None
 
 
 def session_busy(state: PromptCliState | BasicCliState) -> bool:
@@ -146,7 +212,7 @@ def parse_context_usage_details(
     input_tokens = usage.get("input_tokens")
     max_tokens = usage.get("max_total_tokens")
     return {
-        "usage_percent": (usage_percent if isinstance(usage_percent, int) else None),
+        "usage_percent": usage_percent if isinstance(usage_percent, int) else None,
         "input_tokens": input_tokens if isinstance(input_tokens, int) else None,
         "max_tokens": max_tokens if isinstance(max_tokens, int) else None,
     }

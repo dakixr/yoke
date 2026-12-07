@@ -1,35 +1,30 @@
-# ruff: noqa: D100, D101, D102, D103, S101
-
 from __future__ import annotations
 
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, override
 
 import httpx
 import pytest
 from pydantic import BaseModel
 
-from yoke.agent.models import Message
-from yoke.agent.models import MessageLocalImageContentPart
-from yoke.agent.models import MessageTextContentPart
-from yoke.agent.models import ToolCall
-from yoke.agent.models import ToolFunction
+from yoke.agent.models import (
+    Message,
+    MessageLocalImageContentPart,
+    MessageTextContentPart,
+    ToolCall,
+    ToolFunction,
+)
 from yoke.agent.persistence import AgentStateSnapshot
 from yoke.agent.tools import WorkspaceTool
-from yoke.ai import Agent
-from yoke.ai import Image
-from yoke.ai import RunConfig
+from yoke.ai import Agent, Image, RunConfig, complete
+from yoke.ai.providers import OpenAICompatibleConfig, OpenAICompatibleProvider
+from yoke.ai.providers.base import ProviderDefaults, ProviderError
+from yoke.ai.providers.openai_compat.client import LazyHttpClient
 from yoke.ai.skills import Skill
 from yoke.ai.types import StructuredOutputError
-from yoke.ai import complete
-from yoke.ai.providers import OpenAICompatibleConfig
-from yoke.ai.providers import OpenAICompatibleProvider
-from yoke.ai.providers.base import Provider
-from yoke.ai.providers.base import ProviderError
-from yoke.ai.providers.openai_compat.client import LazyHttpClient
 
 
-class RecordingProvider(Provider):
+class RecordingProvider(ProviderDefaults):
     supports_image_inputs = True
     max_images_per_message = None
 
@@ -65,6 +60,7 @@ class FastWriteTool(WorkspaceTool):
     path: str
     text: str
 
+    @override
     def execute(self) -> dict[str, object]:
         type(self).executions += 1
         target = self._resolve_path(self.path, allow_missing=True)
@@ -323,6 +319,7 @@ def test_public_agent_autosaves_tool_checkpoint_before_provider_failure(
     FastWriteTool.executions = 0
 
     class FailsAfterToolProvider(RecordingProvider):
+        @override
         def complete(
             self, messages: list[Message], tools: list[dict[str, object]]
         ) -> Message:

@@ -1,6 +1,5 @@
 """Provider identity, fork ownership, cancellation and typed-host regressions."""
 
-# ruff: noqa: S101
 from __future__ import annotations
 
 import logging
@@ -11,22 +10,23 @@ from typing import Any, cast
 import httpx
 import pytest
 
+from tests.yoke.ai.providers.transport_support import (
+    HTTP_KINDS,
+    _provider,
+    _response,
+)
+from tests.yoke.ai.providers.transport_support import (
+    _credentials as _credentials,
+)
 from yoke.agent.models import Message
 from yoke.ai.providers.base import (
-    Provider,
     ProviderCancelledError,
+    ProviderDefaults,
     ProviderError,
     fork_provider,
     provider_identity,
 )
 from yoke.ai.providers.cancellation import cancellation_watcher
-
-from tests.yoke.ai.providers.transport_support import (
-    HTTP_KINDS,
-    _provider,
-    _response,
-    _credentials as _credentials,
-)
 
 
 @pytest.mark.parametrize("kind", (*HTTP_KINDS, "codex-ws"))
@@ -78,10 +78,8 @@ def test_builtin_identity_catalog_and_fork(kind: str, tmp_path: Path) -> None:
             provider.close()
 
 
-def test_unknown_fork_logs_shared_state_and_false_isolation(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    class Custom:
+def test_default_fork_logs_shared_state(caplog: pytest.LogCaptureFixture) -> None:
+    class Custom(ProviderDefaults):
         def complete(
             self, messages: list[Message], tools: list[dict[str, object]]
         ) -> Message:
@@ -90,15 +88,6 @@ def test_unknown_fork_logs_shared_state_and_false_isolation(
     custom = Custom()
     with caplog.at_level(logging.WARNING):
         assert fork_provider(custom) is custom
-    assert "request state is shared" in caplog.text
-
-    class FalseFork(Custom):
-        def fork_for_turn(self) -> Provider:
-            return self
-
-    false_fork = FalseFork()
-    with caplog.at_level(logging.WARNING):
-        assert fork_provider(false_fork) is false_fork
     assert "returned the original instance; request state is shared" in caplog.text
 
 
@@ -191,7 +180,7 @@ def test_websocket_timeout_replay_stops_after_first_frame(
     try:
         with pytest.raises(
             (ProviderError, CodexWebSocketTimeoutError),
-            match="(timed out|response bytes)",
+            match=r"(timed out|response bytes)",
         ):
             provider.complete([Message.user("hello")], [])
         assert attempts == (1 if prefix else 2)

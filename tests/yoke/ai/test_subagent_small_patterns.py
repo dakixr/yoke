@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
-import asyncio
 import ast
-from pathlib import Path
+import asyncio
 import re
 import runpy
 import subprocess
 import sys
+from pathlib import Path
 from types import ModuleType
+from typing import override
 
 import pytest
 
 from yoke.agent.models import Message
+from yoke.ai.providers.base import ProviderDefaults
 
 PATTERNS = (
     Path(__file__).resolve().parents[3]
@@ -22,7 +24,7 @@ PATTERNS = (
 
 
 def example_source(name: str) -> str:
-    for source in re.findall(r"```python\n(.*?)\n```", PATTERNS.read_text(), re.S):
+    for source in re.findall(r"```python\n(.*?)\n```", PATTERNS.read_text(), re.DOTALL):
         definitions = ast.parse(source).body
         if any(
             isinstance(node, ast.AsyncFunctionDef) and node.name == name
@@ -38,7 +40,7 @@ def example(name: str) -> ModuleType:
     return module
 
 
-class RecordingProvider:
+class RecordingProvider(ProviderDefaults):
     supports_image_inputs = False
     max_images_per_message = None
 
@@ -61,6 +63,7 @@ class RecordingProvider:
             raise RuntimeError("deliberate provider failure")
         return Message.assistant(f"Answer to {prompt}")
 
+    @override
     def close(self) -> None:
         self.closed = True
 
@@ -144,6 +147,7 @@ def test_small_examples_print_complete_answers(
     answer = "x" * 2500 + marker
 
     class LongProvider(RecordingProvider):
+        @override
         def complete(
             self, messages: list[Message], tools: list[dict[str, object]]
         ) -> Message:

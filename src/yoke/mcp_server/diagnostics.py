@@ -8,7 +8,7 @@ import logging
 import os
 import time
 import uuid
-from typing import Any
+from typing import override
 
 from pydantic import ValidationError
 
@@ -34,20 +34,28 @@ def json_type(value: object) -> str:
 class MCPLogFormatter(logging.Formatter):
     """Write JSON records and retain only explicitly selected call metadata."""
 
+    @override
     def format(self, record: logging.LogRecord) -> str:
-        value: dict[str, Any] = {
-            "timestamp": dt.datetime.fromtimestamp(
-                record.created, dt.timezone.utc
-            ).isoformat(timespec="milliseconds"),
+        value: dict[str, object] = {
+            "timestamp": dt.datetime.fromtimestamp(record.created, dt.UTC).isoformat(
+                timespec="milliseconds"
+            ),
             "level": record.levelname,
             "logger": record.name,
             "message": record.getMessage(),
         }
-        value.update(getattr(record, "mcp_event", {}))
-        # Exception strings/tracebacks can contain commands, tokens or file data.
+        event = _mcp_event(record)
+        if event is not None:
+            value.update(event)
         if record.exc_info and record.exc_info[0]:
             value["exception_type"] = record.exc_info[0].__name__
         return json.dumps(value, ensure_ascii=True, separators=(",", ":"))
+
+
+def _mcp_event(record: logging.LogRecord) -> dict[str, object] | None:
+    """Return the ``extra={"mcp_event": ...}`` payload ``CallDiagnostics`` logs."""
+    event = vars(record).get("mcp_event")
+    return event if isinstance(event, dict) else None
 
 
 def configure_logging(level: str) -> None:
@@ -79,10 +87,9 @@ class CallDiagnostics:
 
     def begin_execution(self) -> None:
         self.stage = "execution"
-        # Dispatch may fail before a process starts, or after partial work.
         self.execution_started = None
 
-    def observe(self, result: dict[str, Any]) -> None:
+    def observe(self, result: dict[str, object]) -> None:
         self.ok = bool(result.get("ok", True))
         process_result = isinstance(result.get("chunk_id"), str) or (
             isinstance(result.get("session_id"), int)
@@ -93,19 +100,7 @@ class CallDiagnostics:
         self.outcome = "running" if result.get("running") else "succeeded"
         if not self.ok:
             self.outcome = "failed"
-            self.error_code = "TOOL_ERROR"
-            if result.get("error_code") == "OS_PERMISSION_DENIED":
-                self.error_code = "OS_PERMISSION_DENIED"
-            elif (
-                result.get("cancelled")
-                or result.get("status") == "cancelled"
-                or result.get("reason") == "cancelled"
-            ):
-                self.error_code = "COMMAND_CANCELLED"
-            elif result.get("timed_out"):
-                self.error_code = "COMMAND_TIMEOUT"
-            elif isinstance(result.get("exit_code"), int):
-                self.error_code = "COMMAND_EXIT_NONZERO"
+            self.error_code = _classify_error_code(result)
             result.update(
                 request_id=self.request_id,
                 stage=self.stage,
@@ -113,7 +108,7 @@ class CallDiagnostics:
             )
             result.setdefault("error_code", self.error_code)
 
-    def error(self, code: str, message: str) -> dict[str, Any]:
+    def error(self, code: str, message: str) -> dict[str, object]:
         self.ok = False
         self.outcome = "failed"
         self.error_code = code
@@ -126,7 +121,7 @@ class CallDiagnostics:
             "request_id": self.request_id,
         }
 
-    def invalid_arguments(self, exc: ValidationError) -> dict[str, Any]:
+    def invalid_arguments(self, exc: ValidationError) -> dict[str, object]:
         self.stage = "input_validation"
         self.execution_started = False
         details = [
@@ -180,3 +175,19 @@ class CallDiagnostics:
                 }
             },
         )
+
+
+def _classify_error_code(result: dict[str, object]) -> str:
+    if result.get("error_code") == "OS_PERMISSION_DENIED":
+        return "OS_PERMISSION_DENIED"
+    if (
+        result.get("cancelled")
+        or result.get("status") == "cancelled"
+        or result.get("reason") == "cancelled"
+    ):
+        return "COMMAND_CANCELLED"
+    if result.get("timed_out"):
+        return "COMMAND_TIMEOUT"
+    if isinstance(result.get("exit_code"), int):
+        return "COMMAND_EXIT_NONZERO"
+    return "TOOL_ERROR"

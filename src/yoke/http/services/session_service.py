@@ -11,16 +11,16 @@ from yoke.http.models.session import (
     SessionInfo,
     SessionPatchRequest,
 )
-from yoke.http.services.event_broker import EventService
+from yoke.http.reads.cache import SessionReadCache
+from yoke.http.reads.message_index import SessionMessageIndex
+from yoke.http.reads.model import SessionReadModel
+from yoke.http.reads.tree import SessionTreeReads
 from yoke.http.runtime.registry import SessionRuntimeRegistry
+from yoke.http.services.event_broker import EventService
 from yoke.http.services.session_catalog import SessionCatalog
 from yoke.http.services.session_forks import SessionForks
-from yoke.http.reads.message_index import SessionMessageIndex
 from yoke.http.services.session_messages import SessionMessages
-from yoke.http.reads.cache import SessionReadCache
-from yoke.http.reads.model import SessionReadModel
 from yoke.http.services.session_tree_mutations import SessionTreeMutations
-from yoke.http.reads.tree import SessionTreeReads
 from yoke.session import SessionStore
 from yoke.session.workspace import workspace_lease
 
@@ -82,7 +82,7 @@ class SessionService(SessionCatalog):
                 try:
                     runtimes.cancel_automatic_title(session_id)
                     completion.set_result(None)
-                except BaseException as exc:
+                except BaseException as exc:  # noqa: BLE001 - the loop-side failure, including interrupts, propagates to the waiting thread
                     completion.set_exception(exc)
 
             loop.call_soon_threadsafe(cancel_on_loop)

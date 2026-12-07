@@ -2,16 +2,29 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from contextlib import suppress
-from copy import deepcopy
-from datetime import UTC, datetime
 import logging
 import os
 import secrets
 import threading
 import time
+from collections.abc import Callable
+from contextlib import AbstractContextManager, suppress
+from copy import deepcopy
+from datetime import UTC, datetime
 
+from yoke.agent_runs.capabilities import delegate, retention_token
+from yoke.agent_runs.lifetime import Lifetime
+from yoke.agent_runs.notifications import Notifier
+from yoke.agent_runs.phases import (
+    TERMINAL as TERMINAL_PHASES,
+)
+from yoke.agent_runs.phases import (
+    RunEvent,
+    RunPhase,
+    is_terminal,
+    next_run_phase,
+    public_observation,
+)
 from yoke.agent_runs.records import (
     Capability,
     Owner,
@@ -19,17 +32,6 @@ from yoke.agent_runs.records import (
     metadata,
     text,
     typed_usage,
-)
-from yoke.agent_runs.capabilities import delegate, retention_token
-from yoke.agent_runs.lifetime import Lifetime
-from yoke.agent_runs.notifications import Notifier
-from yoke.agent_runs.phases import (
-    TERMINAL as TERMINAL_PHASES,
-    RunEvent,
-    RunPhase,
-    is_terminal,
-    next_run_phase,
-    public_observation,
 )
 from yoke.agent_runs.server import Server
 from yoke.agent_runs.worker import Worker
@@ -155,7 +157,7 @@ class AgentRunRegistry:
                 self._server = Server(self)
             return self._server.address
 
-    def bind(self, *, session_id: str | None = None):
+    def bind(self, *, session_id: str | None = None) -> AbstractContextManager[None]:
         """Bind trusted host ownership for in-process SDK calls in this context."""
         from yoke.agent_runs.context import bind_host
 
@@ -168,48 +170,56 @@ class AgentRunRegistry:
         pid: int | None = None,
     ) -> dict[str, object]:
         peer = os.getpid() if pid is None else pid
+        changed = False
         with self._lock:
             self._ensure_open()
-            token = text(frame.get("token"), required=True)
-            if frame.get("op") == "revoke":
-                self.revoke(token or "")
-                return {}  # Replayed release after a lost ACK is idempotent.
-            if frame.get("op") == "release_retained":
-                self.release_retained(
-                    token or "",
-                    text(frame.get("requestId"), required=True) or "",
-                    pid=peer,
-                )
-                return {}
-            if frame.get("op") in {"launch", "retain"}:
-                return {
-                    "token": self.launch(
-                        token or "",
+            token = text(frame.get("token"), required=True) or ""
+            match frame.get("op"):
+                case "revoke":
+                    self.revoke(token)
+                    return {}  # Replayed release after a lost ACK is idempotent.
+                case "release_retained":
+                    self.release_retained(
+                        token,
+                        text(frame.get("requestId"), required=True) or "",
                         pid=peer,
-                        process_launch=frame["op"] == "launch",
-                        request_id=text(frame.get("requestId")),
                     )
-                }
-            capability = self._capabilities.get(token or "")
-            if capability is None:
-                raise ValueError("Invalid launch capability")
-            if frame.get("op") == "register":
-                result, changed = self._register(frame, token or "", capability, peer)
-            elif frame.get("op") == "attach":
+                    return {}
+                case "launch" | "retain" as op:
+                    return {
+                        "token": self.launch(
+                            token,
+                            pid=peer,
+                            process_launch=op == "launch",
+                            request_id=text(frame.get("requestId")),
+                        )
+                    }
+                case op:
+                    result, changed = self._dispatch_authorized(op, frame, token, peer)
+                    self._trim()
+        if changed:
+            self._notifier.notify()
+        return result
+
+    def _dispatch_authorized(
+        self, op: object, frame: dict[str, object], token: str, peer: int
+    ) -> tuple[dict[str, object], bool]:
+        capability = self._capabilities.get(token)
+        if capability is None:
+            raise ValueError("Invalid launch capability")
+        match op:
+            case "register":
+                return self._register(frame, token, capability, peer)
+            case "attach":
                 child = frame.get("childPid")
                 if type(child) is not int or child <= 0 or capability.lifetime is None:
                     raise ValueError("Invalid launch process")
                 capability.lifetime.attach(child, peer)
-                return {}
-            elif frame.get("op") == "report" and capability.run_id is not None:
-                changed = self._report(frame, self._records[capability.run_id], peer)
-                result = {}
-            else:
+                return {}, False
+            case "report" if capability.run_id is not None:
+                return {}, self._report(frame, self._records[capability.run_id], peer)
+            case _:
                 raise ValueError("Invalid reporting operation")
-            self._trim()
-        if changed:
-            self._notifier.notify()
-        return result
 
     def _register(
         self,

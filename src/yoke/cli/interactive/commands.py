@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from yoke.session.workspace import require_workspace
-
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from yoke.agent.models import Message
+from yoke.cli.backend.daemon import DaemonActiveSession, DaemonSessionBackend
 from yoke.cli.image_input import ImageAttachment
 from yoke.cli.interactive import slash_commands as handlers
 from yoke.cli.interactive.command_host import (
@@ -18,9 +17,7 @@ from yoke.cli.interactive.command_host import (
 from yoke.cli.interactive.common import PendingPrompt
 from yoke.cli.render import print_scrollback_notice
 from yoke.cli.render.base import Console
-from yoke.cli.backend.daemon import DaemonActiveSession
-from yoke.cli.backend.daemon import DaemonSessionBackend
-from yoke.session.workspace import WorkspaceUnavailable
+from yoke.session.workspace import WorkspaceUnavailable, require_workspace
 
 
 @dataclass(frozen=True, slots=True)

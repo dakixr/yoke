@@ -1,17 +1,16 @@
 """Rendering helpers for the interactive MCP menu."""
 
-# ruff: noqa: E501
-
 from __future__ import annotations
 
 from pathlib import Path
 
-from yoke.cli.interactive.mcp_menu_helpers import McpServerAction
-from yoke.cli.interactive.mcp_menu_helpers import McpToolRow
+from yoke.cli.interactive.mcp_menu_helpers import McpServerAction, McpToolRow
 from yoke.cli.runtime.selector.ui import SelectorTableColumns
-from yoke.mcp.config import MCP_CONFIG_RELATIVE_PATH
-from yoke.mcp.config import GLOBAL_MCP_CONFIG_RELATIVE_PATH
-from yoke.mcp.config import McpServerConfig
+from yoke.mcp.config import (
+    GLOBAL_MCP_CONFIG_RELATIVE_PATH,
+    MCP_CONFIG_RELATIVE_PATH,
+    McpServerConfig,
+)
 
 
 def _server_columns(

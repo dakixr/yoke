@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import threading
 
-
+from tests.yoke.agent_runs.test_registry import registration
 from yoke.agent_runs import AgentRunRegistry
 from yoke.agent_runs.context import Binding
 from yoke.agent_runs.records import Owner
-
-from tests.yoke.agent_runs.test_registry import registration
 
 
 def test_blocked_listener_cannot_block_direct_dispatch_or_reports():

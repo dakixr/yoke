@@ -1,15 +1,22 @@
 from __future__ import annotations
 
-# ruff: noqa: D100,D101,D102,D103,S101
+from typing import override
 
 import pytest
 
 from yoke.agent.budget import resolve_provider_compaction_budget
-from yoke.ai.providers.base import ProviderModelInfo
+from yoke.agent.models import Message
+from yoke.ai.providers.base import ProviderDefaults, ProviderModelInfo
 
 
-class CatalogProvider:
+class CatalogProvider(ProviderDefaults):
     provider_name = "test"
+
+    def complete(
+        self, messages: list[Message], tools: list[dict[str, object]]
+    ) -> Message:
+        del messages, tools
+        return Message.assistant("done")
 
     def __init__(self, context_window_tokens: int) -> None:
         self.model_info = ProviderModelInfo(
@@ -22,9 +29,11 @@ class CatalogProvider:
     def list_models(self) -> list[ProviderModelInfo]:
         return [self.model_info]
 
+    @override
     def current_model_id(self) -> str:
         return self.model_info.id
 
+    @override
     def current_model_info(self) -> ProviderModelInfo:
         return self.model_info
 

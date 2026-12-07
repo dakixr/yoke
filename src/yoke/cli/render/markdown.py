@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
-from typing import ClassVar
+from typing import ClassVar, override
 
 from grok_mermaid import MermaidArt, render, source_box
 from markdown_it.token import Token
@@ -37,11 +37,13 @@ class YokeCodeBlock(CodeBlock):
     """A normal Rich code block with special handling for Mermaid fences."""
 
     @classmethod
+    @override
     def create(cls, markdown: Markdown, token: Token) -> YokeCodeBlock:
         node_info = token.info or ""
         lexer_name = node_info.partition(" ")[0]
         return cls(lexer_name or "text", markdown.code_theme)
 
+    @override
     def __rich_console__(
         self, console: Console, options: ConsoleOptions
     ) -> RenderResult:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from _thread import LockType, RLock
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 from yoke.agent.tools.command_process.types import CancelRequested
@@ -21,7 +21,7 @@ def check_cancelled(cancel_requested: CancelRequested | None) -> None:
 @contextmanager
 def acquired(
     lock: LockType | RLock, cancel_requested: CancelRequested | None
-) -> Iterator[None]:
+) -> Generator[None]:
     """Let queued callers cancel without waiting for the current lock holder."""
     while True:
         check_cancelled(cancel_requested)

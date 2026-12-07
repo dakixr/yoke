@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import ssl
+import types
+from collections.abc import Mapping
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -48,15 +50,25 @@ def ignore_cancelled_socket_wakeups(loop: asyncio.AbstractEventLoop) -> None:
     """
 
     def handle(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
-        callback = getattr(context.get("handle"), "_callback", None)
-        target = getattr(callback, "__self__", None)
-        if (
-            isinstance(context.get("exception"), asyncio.InvalidStateError)
-            and getattr(callback, "__name__", None) == "set_result"
-            and isinstance(target, asyncio.Future)
-            and target.cancelled()
-        ):
-            return
-        loop.default_exception_handler(context)
+        if not _cancelled_future_wakeup(context):
+            loop.default_exception_handler(context)
 
     loop.set_exception_handler(handle)
+
+
+def _cancelled_future_wakeup(context: Mapping[str, object]) -> bool:
+    handle = context.get("handle")
+    if not isinstance(context.get("exception"), asyncio.InvalidStateError):
+        return False
+    if not isinstance(handle, asyncio.Handle):
+        return False
+    # asyncio has no public accessor for the callback a handle failed in.
+    callback: object = getattr(handle, "_callback", None)
+    if not isinstance(callback, (types.BuiltinMethodType, types.MethodType)):
+        return False
+    target = callback.__self__
+    return (
+        callback.__name__ == "set_result"
+        and isinstance(target, asyncio.Future)
+        and target.cancelled()
+    )

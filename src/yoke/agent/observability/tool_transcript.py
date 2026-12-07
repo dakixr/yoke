@@ -6,8 +6,7 @@ import json
 from copy import deepcopy
 
 from yoke.agent.models import Message
-from yoke.agent.observability.tool_trace import ToolTraceContext
-from yoke.agent.observability.tool_trace import ToolTraceEntry
+from yoke.agent.observability.tool_trace import ToolTraceContext, ToolTraceEntry
 
 
 def entries_from_messages(messages: list[Message]) -> list[ToolTraceEntry]:
@@ -71,7 +70,7 @@ def entries_from_messages(messages: list[Message]) -> list[ToolTraceEntry]:
             order.append(message.tool_call_id)
         result = _parse_result(message.plain_text_content)
         entry.result = result
-        entry.provider_result_projection = message._provider_result_projection
+        entry.provider_result_projection = message.provider_result_projection
         entry.status = "ok" if result.get("ok", True) else "failed"
         last_tool_call_id = message.tool_call_id
     return [entries[tool_call_id] for tool_call_id in order]

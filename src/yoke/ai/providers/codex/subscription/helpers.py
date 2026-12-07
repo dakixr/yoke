@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 
-def clamp_reasoning_effort(model: str, effort: str) -> str:
-    normalized = effort.strip().lower()
+def clamp_reasoning_effort(model: str, effort: str | None) -> str:
+    normalized = (effort or "").strip().lower()
     allowed = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
     if normalized not in allowed:
         normalized = "medium"

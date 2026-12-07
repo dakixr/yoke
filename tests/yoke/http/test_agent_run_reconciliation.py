@@ -5,16 +5,16 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
+from typing import override
 
 import pytest
 
+from tests.yoke.agent_tracking_worker import FixtureProvider
+from tests.yoke.http.test_agent_runs import setup
 from yoke.acp.observation.agents import AgentRoster
 from yoke.agent.models import Message
 from yoke.agent_runs.registry import AgentRunRegistry
 from yoke.ai import Agent, RunConfig
-
-from tests.yoke.agent_tracking_worker import FixtureProvider
-from tests.yoke.http.test_agent_runs import setup
 
 
 def test_terminal_eviction_between_observations_retires_live_claim(
@@ -28,14 +28,13 @@ def test_terminal_eviction_between_observations_retires_live_claim(
     loaded.append(
         (
             "owner",
-            SimpleNamespace(
-                process_manager=lambda: SimpleNamespace(agent_runs=registry)
-            ),
+            SimpleNamespace(agent_run_registry=lambda: registry),
         )
     )
     service = app.state.agent_run_service
 
     class ObservedProvider(FixtureProvider):
+        @override
         def complete(
             self, messages: list[Message], tools: list[dict[str, object]]
         ) -> Message:
@@ -82,15 +81,14 @@ def test_unicode_exception_name_does_not_discard_real_terminal_outcome(
     loaded.append(
         (
             "owner",
-            SimpleNamespace(
-                process_manager=lambda: SimpleNamespace(agent_runs=registry)
-            ),
+            SimpleNamespace(agent_run_registry=lambda: registry),
         )
     )
     service = app.state.agent_run_service
     failure = type("Échec", (RuntimeError,), {})
 
     class FailedProvider(FixtureProvider):
+        @override
         def complete(
             self, messages: list[Message], tools: list[dict[str, object]]
         ) -> Message:

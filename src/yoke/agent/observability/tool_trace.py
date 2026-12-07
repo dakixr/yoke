@@ -8,12 +8,9 @@ from collections.abc import Callable
 from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import UTC
-from datetime import datetime
+from datetime import UTC, datetime
 from threading import Lock
-from typing import Literal
-from typing import cast
-
+from typing import Literal, cast
 
 MAX_LIVE_OUTPUT_CHARS = 50_000
 LIVE_OUTPUT_TRIM_TARGET = 45_000

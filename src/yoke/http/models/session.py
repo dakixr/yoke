@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Annotated
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field
 
 from yoke.http.models.client_session import ClientSessionRequest
-from yoke.http.models.common import ApiModel
-from yoke.http.models.common import CursorInfo
-from yoke.http.models.common import LocationInfo
-from yoke.session.workspace import WorkspaceStatus
+from yoke.http.models.common import ApiModel, CursorInfo, LocationInfo
 from yoke.session.origins import SessionOrigin
+from yoke.session.workspace import WorkspaceStatus
 
 
 class SessionSelection(ApiModel):

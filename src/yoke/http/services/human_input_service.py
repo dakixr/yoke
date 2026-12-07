@@ -9,7 +9,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from threading import Event, Lock
-from typing import Generic, Literal, TypeVar, cast
+from typing import Literal
+
+from pydantic import BaseModel
 
 from yoke.http.errors import ApiError, session_not_found
 from yoke.http.models.human_input import (
@@ -30,20 +32,189 @@ from yoke.http.services.human_input_state import (
     phase_of,
     resolution_of,
 )
-from yoke.session import SessionStore
+from yoke.session import SessionRecord, SessionStore
 
 LOGGER = logging.getLogger(__name__)
 MAX_CONSUMED_REQUESTS = 64
 
-Info = TypeVar("Info", PermissionRequestInfo, QuestionRequestInfo)
-Resolution = PermissionResolution | QuestionResolution
-
 
 @dataclass(slots=True)
-class _Request(Generic[Info]):
-    info: Info
+class _Request[InfoT: (PermissionRequestInfo, QuestionRequestInfo), ResT: BaseModel]:
+    info: InfoT
     event: Event = field(default_factory=Event)
-    state: RequestState = field(default_factory=Pending)
+    state: RequestState[ResT] = field(default_factory=Pending)
+
+
+class _RequestChannel[
+    InfoT: (PermissionRequestInfo, QuestionRequestInfo),
+    ResT: (PermissionResolution, QuestionResolution),
+]:
+    """Thread-safe lifecycle table for one human-input request family."""
+
+    def __init__(
+        self,
+        *,
+        lock: Lock,
+        events: EventService,
+        kind: str,
+        not_found: tuple[str, str],
+        requested_event: str,
+        resolved_event: str,
+        cancel_resolution: Callable[[str, ResolvedBy], ResT],
+    ) -> None:
+        self._lock = lock
+        self._events = events
+        self._kind = kind
+        self._not_found = not_found
+        self._requested_event = requested_event
+        self._resolved_event = resolved_event
+        self._cancel_resolution = cancel_resolution
+        self._requests: dict[str, _Request[InfoT, ResT]] = {}
+        self._consumed: deque[str] = deque()
+
+    def create(self, record: SessionRecord, info: InfoT) -> InfoT:
+        with self._lock:
+            self._requests[info.id] = _Request(
+                info=info,
+                state=next_request_state(None, RequestEvent.CREATE),
+            )
+        self._events.live(
+            self._requested_event,
+            info.model_dump(mode="json", by_alias=True),
+            session_id=record.id,
+            location=record.root,
+        )
+        return info.model_copy(deep=True)
+
+    def pending(self, session_id: str) -> list[InfoT]:
+        with self._lock:
+            return [
+                request.info.model_copy(deep=True)
+                for request in self._requests.values()
+                if request.info.session_id == session_id
+                and isinstance(request.state, Pending)
+            ]
+
+    def answer(
+        self,
+        record: SessionRecord,
+        request_id: str,
+        resolution: ResT,
+        *,
+        validate: Callable[[InfoT], None] | None = None,
+    ) -> ResT:
+        with self._lock:
+            request = self._require(record.id, request_id)
+            if not isinstance(request.state, Pending):
+                raise _already_resolved(request.state)
+            if validate is not None:
+                validate(request.info)
+            request.state = next_request_state(
+                request.state,
+                RequestEvent.ANSWER,
+                value=resolution,
+                by=ResolvedBy.USER,
+            )
+            request.event.set()
+        self._publish(record.id, record.root, resolution)
+        return resolution.model_copy(deep=True)
+
+    def cancel(
+        self,
+        record: SessionRecord,
+        request_id: str,
+        *,
+        by: ResolvedBy,
+    ) -> ResT | None:
+        resolution = self._cancel_resolution(request_id, by)
+        with self._lock:
+            request = self._require(record.id, request_id)
+            if not isinstance(request.state, Pending):
+                return resolution_of(request.state)
+            request.state = next_request_state(
+                request.state,
+                RequestEvent.CANCEL,
+                value=resolution,
+                by=by,
+            )
+            request.event.set()
+        self._publish(record.id, record.root, resolution)
+        return resolution
+
+    def cancel_session_unlocked(self, session_id: str) -> list[ResT]:
+        resolutions: list[ResT] = []
+        for request in self._requests.values():
+            if request.info.session_id != session_id or not isinstance(
+                request.state, Pending
+            ):
+                continue
+            resolution = self._cancel_resolution(
+                request.info.id, ResolvedBy.SESSION_CLOSED
+            )
+            request.state = next_request_state(
+                request.state,
+                RequestEvent.CANCEL,
+                value=resolution,
+                by=ResolvedBy.SESSION_CLOSED,
+            )
+            request.event.set()
+            resolutions.append(resolution)
+        return resolutions
+
+    def publish_all(
+        self, session_id: str, location: str | None, resolutions: list[ResT]
+    ) -> None:
+        for resolution in resolutions:
+            self._publish(session_id, location, resolution)
+
+    def wait(self, request_id: str, timeout_seconds: float | None = None) -> ResT:
+        with self._lock:
+            request = self._requests.get(request_id)
+            if request is None:
+                raise KeyError(request_id)
+            pending = isinstance(request.state, Pending)
+        if pending and not request.event.wait(timeout_seconds):
+            raise TimeoutError(request_id)
+        with self._lock:
+            state = request.state
+            if isinstance(state, (Expired, Consumed)):
+                raise KeyError(request_id)
+            resolution = resolution_of(state)
+            if resolution is None:
+                raise RuntimeError("Request signaled without a resolution.")
+            request.state = next_request_state(state, RequestEvent.CONSUME)
+            self._consumed.append(request_id)
+            while len(self._consumed) > MAX_CONSUMED_REQUESTS:
+                self._requests.pop(self._consumed.popleft(), None)
+        return resolution.model_copy(deep=True)
+
+    def _require(self, session_id: str, request_id: str) -> _Request[InfoT, ResT]:
+        request = self._requests.get(request_id)
+        if request is None or request.info.session_id != session_id:
+            raise ApiError(404, *self._not_found)
+        return request
+
+    def _publish(self, session_id: str, location: str | None, resolution: ResT) -> None:
+        LOGGER.debug(
+            "human_input=%s id=%s by=%s",
+            self._kind,
+            resolution.request_id,
+            resolution.by,
+        )
+        self._events.live(
+            self._resolved_event,
+            resolution.model_dump(mode="json", by_alias=True),
+            session_id=session_id,
+            location=location,
+        )
+
+
+def _already_resolved[ResT: BaseModel](state: RequestState[ResT]) -> ApiError:
+    details: dict[str, object] = {"phase": phase_of(state).value}
+    resolution = resolution_of(state)
+    if resolution is not None:
+        details["resolution"] = resolution.model_dump(mode="json", by_alias=True)
+    return ApiError(409, "already_resolved", "Request was already resolved.", details)
 
 
 class HumanInputService:
@@ -53,10 +224,30 @@ class HumanInputService:
         self.store = store
         self.events = events
         self._lock = Lock()
-        self._permissions: dict[str, _Request[PermissionRequestInfo]] = {}
-        self._questions: dict[str, _Request[QuestionRequestInfo]] = {}
-        self._consumed_permissions: deque[str] = deque()
-        self._consumed_questions: deque[str] = deque()
+        self._permissions = _RequestChannel[
+            PermissionRequestInfo, PermissionResolution
+        ](
+            lock=self._lock,
+            events=events,
+            kind="permission",
+            not_found=("permission_not_found", "Permission request was not found."),
+            requested_event="session.permission.requested",
+            resolved_event="session.permission.resolved",
+            cancel_resolution=lambda request_id, by: PermissionResolution(
+                request_id=request_id, reply="deny", by=by
+            ),
+        )
+        self._questions = _RequestChannel[QuestionRequestInfo, QuestionResolution](
+            lock=self._lock,
+            events=events,
+            kind="question",
+            not_found=("question_not_found", "Question request was not found."),
+            requested_event="session.question.requested",
+            resolved_event="session.question.resolved",
+            cancel_resolution=lambda request_id, by: QuestionResolution(
+                request_id=request_id, rejected=True, by=by
+            ),
+        )
 
     def create_permission(
         self,
@@ -75,28 +266,11 @@ class HumanInputService:
             created_at=datetime.now(UTC).isoformat(),
             tool_call=tool_call,
         )
-        with self._lock:
-            self._permissions[info.id] = _Request(
-                info=info,
-                state=next_request_state(None, RequestEvent.CREATE),
-            )
-        self.events.live(
-            "session.permission.requested",
-            info.model_dump(mode="json", by_alias=True),
-            session_id=session_id,
-            location=record.root,
-        )
-        return info.model_copy(deep=True)
+        return self._permissions.create(record, info)
 
     def permissions(self, session_id: str) -> list[PermissionRequestInfo]:
         self._require_session(session_id)
-        with self._lock:
-            return [
-                request.info.model_copy(deep=True)
-                for request in self._permissions.values()
-                if request.info.session_id == session_id
-                and isinstance(request.state, Pending)
-            ]
+        return self._permissions.pending(session_id)
 
     def reply_permission(
         self,
@@ -110,61 +284,22 @@ class HumanInputService:
         if reply not in {"allow", "deny"}:
             raise ApiError(400, "invalid_permission_reply", "Invalid permission reply.")
         resolution = PermissionResolution(
-            request_id=request_id,
-            reply=reply,
-            message=message,
-            by=ResolvedBy.USER,
+            request_id=request_id, reply=reply, message=message, by=ResolvedBy.USER
         )
-        with self._lock:
-            request = self._permission_request(session_id, request_id)
-            if not isinstance(request.state, Pending):
-                raise self._already_resolved(request.state)
-            request.state = next_request_state(
-                request.state,
-                RequestEvent.ANSWER,
-                value=resolution,
-                by=ResolvedBy.USER,
-            )
-            request.event.set()
-        self._publish_permission(session_id, record.root, resolution)
-        return resolution.model_copy(deep=True)
+        return self._permissions.answer(record, request_id, resolution)
 
     def cancel_permission(
-        self,
-        session_id: str,
-        request_id: str,
-        *,
-        by: ResolvedBy,
+        self, session_id: str, request_id: str, *, by: ResolvedBy
     ) -> PermissionResolution | None:
         """Release a waiter when its turn stops. Repeat calls are idempotent."""
-        record = self._require_session(session_id)
-        denied = PermissionResolution(request_id=request_id, reply="deny", by=by)
-        resolution = self._cancel(
-            self._permissions,
-            session_id,
-            request_id,
-            by=by,
-            resolution=denied,
-            not_found=("permission_not_found", "Permission request was not found."),
-            publish=lambda value: self._publish_permission(
-                session_id, record.root, cast(PermissionResolution, value)
-            ),
+        return self._permissions.cancel(
+            self._require_session(session_id), request_id, by=by
         )
-        return cast(PermissionResolution | None, resolution)
 
     def wait_permission(
-        self,
-        request_id: str,
-        timeout_seconds: float | None = None,
+        self, request_id: str, timeout_seconds: float | None = None
     ) -> PermissionResolution:
-        request = self._waiting_request(self._permissions, request_id, timeout_seconds)
-        resolution = self._consume(
-            self._permissions,
-            self._consumed_permissions,
-            request,
-            request_id,
-        )
-        return cast(PermissionResolution, resolution).model_copy(deep=True)
+        return self._permissions.wait(request_id, timeout_seconds)
 
     def create_question(
         self,
@@ -183,146 +318,47 @@ class HumanInputService:
             multiple=multiple,
             created_at=datetime.now(UTC).isoformat(),
         )
-        with self._lock:
-            self._questions[info.id] = _Request(
-                info=info,
-                state=next_request_state(None, RequestEvent.CREATE),
-            )
-        self.events.live(
-            "session.question.requested",
-            info.model_dump(mode="json", by_alias=True),
-            session_id=session_id,
-            location=record.root,
-        )
-        return info.model_copy(deep=True)
+        return self._questions.create(record, info)
 
     def questions(self, session_id: str) -> list[QuestionRequestInfo]:
         self._require_session(session_id)
-        with self._lock:
-            return [
-                request.info.model_copy(deep=True)
-                for request in self._questions.values()
-                if request.info.session_id == session_id
-                and isinstance(request.state, Pending)
-            ]
+        return self._questions.pending(session_id)
 
     def reply_question(
-        self,
-        session_id: str,
-        request_id: str,
-        *,
-        answers: list[str],
+        self, session_id: str, request_id: str, *, answers: list[str]
     ) -> QuestionResolution:
         if not answers:
             raise ApiError(
-                400,
-                "empty_question_reply",
-                "Question reply cannot be empty.",
+                400, "empty_question_reply", "Question reply cannot be empty."
             )
         return self._answer_question(
-            session_id,
-            request_id,
-            answers=answers,
-            rejected=False,
+            session_id, request_id, answers=answers, rejected=False
         )
 
     def reject_question(self, session_id: str, request_id: str) -> QuestionResolution:
-        return self._answer_question(
-            session_id,
-            request_id,
-            answers=[],
-            rejected=True,
-        )
+        return self._answer_question(session_id, request_id, answers=[], rejected=True)
 
     def cancel_question(
-        self,
-        session_id: str,
-        request_id: str,
-        *,
-        by: ResolvedBy,
+        self, session_id: str, request_id: str, *, by: ResolvedBy
     ) -> QuestionResolution | None:
         """Release a waiter when its turn stops. Repeat calls are idempotent."""
-        record = self._require_session(session_id)
-        rejected = QuestionResolution(request_id=request_id, rejected=True, by=by)
-        resolution = self._cancel(
-            self._questions,
-            session_id,
-            request_id,
-            by=by,
-            resolution=rejected,
-            not_found=("question_not_found", "Question request was not found."),
-            publish=lambda value: self._publish_question(
-                session_id, record.root, cast(QuestionResolution, value)
-            ),
+        return self._questions.cancel(
+            self._require_session(session_id), request_id, by=by
         )
-        return cast(QuestionResolution | None, resolution)
 
     def wait_question(
-        self,
-        request_id: str,
-        timeout_seconds: float | None = None,
+        self, request_id: str, timeout_seconds: float | None = None
     ) -> QuestionResolution:
-        request = self._waiting_request(self._questions, request_id, timeout_seconds)
-        resolution = self._consume(
-            self._questions,
-            self._consumed_questions,
-            request,
-            request_id,
-        )
-        return cast(QuestionResolution, resolution).model_copy(deep=True)
+        return self._questions.wait(request_id, timeout_seconds)
 
     def cancel_session(self, session_id: str) -> int:
         """Cancel every pending request when a client session goes away."""
         record = self._require_session(session_id)
         with self._lock:
-            permissions = [
-                request
-                for request in self._permissions.values()
-                if request.info.session_id == session_id
-                and isinstance(request.state, Pending)
-            ]
-            questions = [
-                request
-                for request in self._questions.values()
-                if request.info.session_id == session_id
-                and isinstance(request.state, Pending)
-            ]
-            for request in permissions:
-                request.state = next_request_state(
-                    request.state,
-                    RequestEvent.CANCEL,
-                    value=PermissionResolution(
-                        request_id=request.info.id,
-                        reply="deny",
-                        by=ResolvedBy.SESSION_CLOSED,
-                    ),
-                    by=ResolvedBy.SESSION_CLOSED,
-                )
-                request.event.set()
-            for request in questions:
-                request.state = next_request_state(
-                    request.state,
-                    RequestEvent.CANCEL,
-                    value=QuestionResolution(
-                        request_id=request.info.id,
-                        rejected=True,
-                        by=ResolvedBy.SESSION_CLOSED,
-                    ),
-                    by=ResolvedBy.SESSION_CLOSED,
-                )
-                request.event.set()
-            permission_resolutions = [
-                cast(PermissionResolution, resolution_of(request.state))
-                for request in permissions
-            ]
-            question_resolutions = [
-                cast(QuestionResolution, resolution_of(request.state))
-                for request in questions
-            ]
-        for resolution in permission_resolutions:
-            self._publish_permission(session_id, record.root, resolution)
-        for resolution in question_resolutions:
-            self._publish_question(session_id, record.root, resolution)
+            permissions = self._permissions.cancel_session_unlocked(session_id)
+            questions = self._questions.cancel_session_unlocked(session_id)
+        self._permissions.publish_all(session_id, record.root, permissions)
+        self._questions.publish_all(session_id, record.root, questions)
         return len(permissions) + len(questions)
 
     def _answer_question(
@@ -340,164 +376,12 @@ class HumanInputService:
             rejected=rejected,
             by=ResolvedBy.USER,
         )
-        with self._lock:
-            request = self._question_request(session_id, request_id)
-            if not isinstance(request.state, Pending):
-                raise self._already_resolved(request.state)
-            if not rejected:
-                self._validate_question_answers(request.info, answers)
-            request.state = next_request_state(
-                request.state,
-                RequestEvent.ANSWER,
-                value=resolution,
-                by=ResolvedBy.USER,
-            )
-            request.event.set()
-        self._publish_question(session_id, record.root, resolution)
-        return resolution.model_copy(deep=True)
-
-    def _cancel(
-        self,
-        table: dict[str, _Request[Info]],
-        session_id: str,
-        request_id: str,
-        *,
-        by: ResolvedBy,
-        resolution: PermissionResolution | QuestionResolution,
-        not_found: tuple[str, str],
-        publish: Callable[[Resolution], None],
-    ) -> Resolution | None:
-        with self._lock:
-            request = table.get(request_id)
-            if request is None or request.info.session_id != session_id:
-                raise ApiError(404, *not_found)
-            state = request.state
-            if not isinstance(state, Pending):
-                stored = resolution_of(state)
-                return None if stored is None else cast(Resolution, stored)
-            request.state = next_request_state(
-                state,
-                RequestEvent.CANCEL,
-                value=resolution,
-                by=by,
-            )
-            request.event.set()
-        publish(resolution)
-        return resolution
-
-    def _waiting_request(
-        self,
-        table: dict[str, _Request[Info]],
-        request_id: str,
-        timeout_seconds: float | None,
-    ) -> _Request[Info]:
-        with self._lock:
-            request = table.get(request_id)
-            if request is None:
-                raise KeyError(request_id)
-            pending = isinstance(request.state, Pending)
-        if pending and not request.event.wait(timeout_seconds):
-            raise TimeoutError(request_id)
-        with self._lock:
-            state = request.state
-        if isinstance(state, (Expired, Consumed)):
-            raise KeyError(request_id)
-        return request
-
-    def _consume(
-        self,
-        table: dict[str, _Request[Info]],
-        order: deque[str],
-        request: _Request[Info],
-        request_id: str,
-    ) -> object:
-        with self._lock:
-            state = request.state
-            if isinstance(state, (Expired, Consumed)):
-                raise KeyError(request_id)
-            resolution = resolution_of(state)
-            if resolution is None:
-                raise RuntimeError("Request signaled without a resolution.")
-            request.state = next_request_state(state, RequestEvent.CONSUME)
-            order.append(request_id)
-            while len(order) > MAX_CONSUMED_REQUESTS:
-                table.pop(order.popleft(), None)
-        return resolution
-
-    def _permission_request(
-        self, session_id: str, request_id: str
-    ) -> _Request[PermissionRequestInfo]:
-        request = self._permissions.get(request_id)
-        if request is None or request.info.session_id != session_id:
-            raise ApiError(
-                404,
-                "permission_not_found",
-                "Permission request was not found.",
-            )
-        return request
-
-    def _question_request(
-        self, session_id: str, request_id: str
-    ) -> _Request[QuestionRequestInfo]:
-        request = self._questions.get(request_id)
-        if request is None or request.info.session_id != session_id:
-            raise ApiError(
-                404,
-                "question_not_found",
-                "Question request was not found.",
-            )
-        return request
-
-    @staticmethod
-    def _already_resolved(state: RequestState) -> ApiError:
-        details: dict[str, object] = {"phase": phase_of(state).value}
-        resolution = resolution_of(state)
-        if isinstance(resolution, (PermissionResolution, QuestionResolution)):
-            details["resolution"] = resolution.model_dump(mode="json", by_alias=True)
-        return ApiError(
-            409,
-            "already_resolved",
-            "Request was already resolved.",
-            details,
+        validate = (
+            None
+            if rejected
+            else lambda info: self._validate_question_answers(info, answers)
         )
-
-    def _publish_permission(
-        self,
-        session_id: str,
-        location: str | None,
-        resolution: PermissionResolution,
-    ) -> None:
-        LOGGER.debug(
-            "human_input=permission id=%s reply=%s by=%s",
-            resolution.request_id,
-            resolution.reply,
-            resolution.by,
-        )
-        self.events.live(
-            "session.permission.resolved",
-            resolution.model_dump(mode="json", by_alias=True),
-            session_id=session_id,
-            location=location,
-        )
-
-    def _publish_question(
-        self,
-        session_id: str,
-        location: str | None,
-        resolution: QuestionResolution,
-    ) -> None:
-        LOGGER.debug(
-            "human_input=question id=%s rejected=%s by=%s",
-            resolution.request_id,
-            resolution.rejected,
-            resolution.by,
-        )
-        self.events.live(
-            "session.question.resolved",
-            resolution.model_dump(mode="json", by_alias=True),
-            session_id=session_id,
-            location=location,
-        )
+        return self._questions.answer(record, request_id, resolution, validate=validate)
 
     @staticmethod
     def _validate_question_answers(
@@ -519,7 +403,7 @@ class HumanInputService:
                     {"invalidAnswers": invalid},
                 )
 
-    def _require_session(self, session_id: str):  # noqa: ANN202
+    def _require_session(self, session_id: str) -> SessionRecord:
         record = self.store.summary_record(session_id)
         if record is None:
             raise session_not_found()

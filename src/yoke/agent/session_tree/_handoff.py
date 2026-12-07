@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from yoke.agent.models import ConversationEntry
-from yoke.agent.models import MemorySnapshot
+from yoke.agent.models import ConversationEntry, MemorySnapshot
 
 from ._topology import active_path
 

@@ -4,23 +4,27 @@ from __future__ import annotations
 
 import base64
 import os
-from pathlib import Path
 import tempfile
-from typing import cast
+from pathlib import Path
+from typing import override
 
 from pydantic import Field
 
 from yoke.agent.image_data import local_image_to_data_url
-from yoke.agent.models import Message
-from yoke.agent.models import MessageImageURLContentPart
-from yoke.agent.models import MessageLocalImageContentPart
-from yoke.agent.multimodal import build_image_user_message
-from yoke.agent.multimodal import format_image_label
-from yoke.agent.multimodal import next_image_label_index
-from yoke.agent.multimodal import resolve_image_path
-from yoke.agent.tools.base import LocalTool
-from yoke.agent.tools.base import _ensure_parent_directory
-from yoke.ai.providers.base import ProviderError
+from yoke.agent.models import (
+    AgentContext,
+    Message,
+    MessageImageURLContentPart,
+    MessageLocalImageContentPart,
+)
+from yoke.agent.multimodal import (
+    build_image_user_message,
+    format_image_label,
+    next_image_label_index,
+    resolve_image_path,
+)
+from yoke.agent.tools.base import LocalTool, _ensure_parent_directory
+from yoke.ai.providers.base import ImageEditor, Provider, ProviderError
 
 MAX_REFERENCE_IMAGES = 5
 
@@ -60,14 +64,13 @@ class ImageGenerationTool(LocalTool):
         le=MAX_REFERENCE_IMAGES,
     )
 
+    @override
     def execute(self) -> dict[str, object]:
         """Generate the image, write it to disk, and report the context label."""
         if self._is_cancel_requested():
             return {"ok": False, "cancelled": True}
-        provider = self.context.provider
-        generate_image = getattr(provider, "generate_image", None)
-        edit_image = getattr(provider, "edit_image", None)
-        if not callable(generate_image):
+        image_generation = self.context.provider.image_generation
+        if image_generation is None:
             return {
                 "ok": False,
                 "error": "The active provider does not support image generation.",
@@ -76,21 +79,21 @@ class ImageGenerationTool(LocalTool):
         try:
             reference_image_urls = self._reference_image_urls()
             if reference_image_urls:
-                if not callable(edit_image):
+                if not isinstance(image_generation, ImageEditor):
                     return {
                         "ok": False,
                         "error": "The active provider does not support referenced image generation.",
                     }
-                encoded = edit_image(
+                encoded = image_generation.edit_image(
                     prompt=self.prompt,
                     image_urls=reference_image_urls,
                 )
             else:
-                encoded = generate_image(prompt=self.prompt)
+                encoded = image_generation.generate_image(prompt=self.prompt)
             if not isinstance(encoded, str):
                 raise ProviderError("Image provider returned non-string image data.")
             image_bytes = base64.b64decode(encoded, validate=True)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - tool failures are returned to the model as error results
             return {"ok": False, "error": str(exc)}
         if self._is_cancel_requested():
             return {"ok": False, "cancelled": True}
@@ -122,10 +125,12 @@ class ImageGenerationTool(LocalTool):
             "bytes": len(image_bytes),
         }
 
-    def apply_result(self, context, result: dict[str, object]) -> None:
+    @override
+    def apply_result(self, context: AgentContext, result: dict[str, object]) -> None:
         """Leave attachment construction to ordered context-message handling."""
         del context, result
 
+    @override
     def pending_context_messages(self, result: dict[str, object]) -> list[Message]:
         """Build the generated-image message from the latest ordered context."""
         if not result.get("ok"):
@@ -185,21 +190,15 @@ class ImageGenerationTool(LocalTool):
 
     def _context_messages(self) -> list[Message]:
         raw_messages = self._context.get("messages", [])
-        if isinstance(raw_messages, list) and all(
-            isinstance(message, Message) for message in raw_messages
-        ):
-            return [cast(Message, message) for message in raw_messages]
-        return []
+        if not isinstance(raw_messages, list):
+            return []
+        messages = [message for message in raw_messages if isinstance(message, Message)]
+        return messages if len(messages) == len(raw_messages) else []
 
 
-def provider_supports_image_generation(provider: object) -> bool:
+def provider_supports_image_generation(provider: Provider) -> bool:
     """Return whether a provider exposes Codex image generation support."""
-    provider_name = getattr(provider, "provider_name", None)
-    if provider_name != "codex":
-        return False
-    return bool(getattr(provider, "supports_image_generation", False)) and callable(
-        getattr(provider, "generate_image", None)
-    )
+    return provider.provider_name == "codex" and provider.image_generation is not None
 
 
 def _recent_image_urls(messages: list[Message], count: int) -> list[str]:

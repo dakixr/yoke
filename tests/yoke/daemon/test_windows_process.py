@@ -9,14 +9,14 @@ import sys
 
 import httpx
 
-from yoke.cli.backend.connection import SessionConnection
-
 from tests.yoke.daemon.support import eventually
+from yoke._json import is_mapping
 from yoke.acp.native import NativeClient
-from yoke.daemon.client import find_daemon, DaemonHandle
+from yoke.cli.backend.connection import SessionConnection
+from yoke.daemon.client import DaemonHandle, find_daemon
 from yoke.daemon.instance import InstanceLock, daemon_alive, read_info
-from yoke.daemon.transport import TcpEndpoint
 from yoke.daemon.lease import hold_lease
+from yoke.daemon.transport import TcpEndpoint
 
 
 def invoke(*arguments: str) -> subprocess.CompletedProcess[str]:
@@ -84,6 +84,7 @@ def test_cli_restart_and_stop_refresh_acp_transport_and_release_lock(
     sandbox, monkeypatch
 ):
     from typer.testing import CliRunner
+
     from yoke.cli.main import app
 
     def control(*arguments: str) -> subprocess.CompletedProcess[str]:
@@ -116,7 +117,9 @@ def test_cli_restart_and_stop_refresh_acp_transport_and_release_lock(
             restarted = await asyncio.to_thread(control, "daemon", "restart")
             assert restarted.returncode == 0, restarted.stderr
             await asyncio.wait_for(connected.wait(), 20)
-            assert (await native.data("GET", "daemon"))["pid"] != original
+            daemon = await native.data("GET", "daemon")
+            assert is_mapping(daemon)
+            assert daemon["pid"] != original
             # Observe the replacement so teardown waits on its process handle.
             assert sandbox.status()["pid"] != original
             stopped = await asyncio.to_thread(control, "daemon", "stop")

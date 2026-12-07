@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-# ruff: noqa: D100,D103,S101
-
 from pathlib import Path
 
 from yoke.cli.skills_app import skills_show

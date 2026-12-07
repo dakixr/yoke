@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import mimetypes
-import httpx
 from pathlib import Path
-from typing import Any
 from uuid import uuid4
+
+import httpx
 
 from yoke.agent.interruptions import INTERRUPTED_RESPONSE_NOTE
 from yoke.agent.models import (
     Message,
+    MessageContentPart,
     MessageImageURL,
     MessageImageURLContentPart,
     MessageTextContentPart,
@@ -26,6 +27,16 @@ from yoke.cli.render import (
     print_agent_output,
     print_error,
 )
+from yoke.http.models.session import (
+    AssistantProjectedMessage,
+    ControlProjectedMessage,
+    ImageContent,
+    MessageListResponse,
+    ProjectedMessage,
+    TextContent,
+    ToolProjectedMessage,
+)
+from yoke.http.models.upload import UploadResponse
 
 
 def upload_images(
@@ -36,16 +47,18 @@ def upload_images(
     for path in paths:
         mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         with path.open("rb") as image:
-            uploaded = connection.request(
-                "POST",
-                "upload",
-                params={"sessionID": connection.session_id},
-                files={"file": (path.name, image, mime)},
-            )["data"]
+            uploaded = UploadResponse.model_validate(
+                connection.request(
+                    "POST",
+                    "upload",
+                    params={"sessionID": connection.session_id},
+                    files={"file": (path.name, image, mime)},
+                )
+            ).data
         attachments.append(
             {
                 "type": "file",
-                "uri": uploaded["uri"],
+                "uri": uploaded.uri,
                 "name": path.name,
                 "mime": mime,
                 "imageProjection": "cli",
@@ -54,35 +67,34 @@ def upload_images(
     return attachments
 
 
-def projected_message(value: dict[str, Any]) -> Message | None:
+def projected_message(value: ProjectedMessage) -> Message | None:
     """Restore presentation values from a public transcript, never provider state."""
-    kind = value["type"]
-    if kind == "control":
-        if value.get("control") == "interrupted":
+    if isinstance(value, ControlProjectedMessage):
+        if value.control == "interrupted":
             return Message.system(INTERRUPTED_RESPONSE_NOTE)
         return None
-    if kind == "tool":
-        return Message(
-            role="tool", content=value.get("result"), tool_call_id=value.get("callID")
-        )
-    parts = []
-    for item in value.get("content", []):
-        if item["type"] == "text":
-            parts.append(MessageTextContentPart(text=item["text"]))
-        elif item.get("uri"):
+    if isinstance(value, ToolProjectedMessage):
+        return Message(role="tool", content=value.result, tool_call_id=value.call_id)
+    parts: list[MessageContentPart] = []
+    for item in value.content:
+        if isinstance(item, TextContent):
+            parts.append(MessageTextContentPart(text=item.text))
+        elif isinstance(item, ImageContent) and item.uri:
             parts.append(
                 MessageImageURLContentPart(
-                    image_url=MessageImageURL(url=item["uri"]), label=item["name"]
+                    image_url=MessageImageURL(url=item.uri), label=item.name
                 )
             )
+    if not isinstance(value, AssistantProjectedMessage):
+        return Message(role=value.type, content=parts, phase=None, tool_calls=[])
     calls = [
         ToolCall(
-            id=item["id"],
-            function=ToolFunction(name=item["name"], arguments=item["arguments"]),
+            id=item.id,
+            function=ToolFunction(name=item.name, arguments=item.arguments),
         )
-        for item in value.get("toolCalls", [])
+        for item in value.tool_calls
     ]
-    return Message(role=kind, content=parts, phase=value.get("phase"), tool_calls=calls)
+    return Message(role=value.type, content=parts, phase=value.phase, tool_calls=calls)
 
 
 def input_output(connection: SessionConnection, input_id: str) -> str:
@@ -91,20 +103,22 @@ def input_output(connection: SessionConnection, input_id: str) -> str:
     found = False
     output = ""
     while True:
-        params = {"order": "asc", "limit": 200}
+        params: dict[str, str | int] = {"order": "asc", "limit": 200}
         if cursor:
             params["cursor"] = cursor
-        page = connection.session_request("GET", "/message", params=params)
-        for value in page["data"]:
-            if value["type"] == "user":
+        page = MessageListResponse.model_validate(
+            connection.session_request("GET", "/message", params=params)
+        )
+        for value in page.data:
+            if value.type == "user":
                 if found:
                     return output
-                found = value.get("inputID") == input_id
-            elif found and value["type"] == "assistant" and not value.get("toolCalls"):
+                found = value.input_id == input_id
+            elif found and value.type == "assistant" and not value.tool_calls:
                 message = projected_message(value)
                 if message is not None:
                     output = message.final_text_content() or ""
-        cursor = page["cursor"]["next"]
+        cursor = page.cursor.next
         if not cursor:
             return output
 
@@ -136,7 +150,7 @@ def run_headless_prompt(
             # transport recovery; a different mutation must not use this rule.
             connection.start()
             connection.session_request("POST", "/prompt", json=admission)
-        with StatusIndicator(stderr, animate=False, headless=True) as indicator:
+        with StatusIndicator(stderr, headless=True) as indicator:
             for event in stream:
                 payload = event["payload"]
                 if payload.get("inputID") != input_id:

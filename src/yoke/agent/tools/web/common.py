@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import re
 from html.parser import HTMLParser
-from urllib.parse import urljoin
-from urllib.parse import urlparse
+from typing import override
+from urllib.parse import urljoin, urlparse
 
 
 class DuckDuckGoHTMLParser(HTMLParser):
@@ -18,6 +18,7 @@ class DuckDuckGoHTMLParser(HTMLParser):
         self._in_title = False
         self._snippet_depth = 0
 
+    @override
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """Track result title and snippet regions while parsing."""
         attrs_map = {key: value or "" for key, value in attrs}
@@ -34,6 +35,7 @@ class DuckDuckGoHTMLParser(HTMLParser):
         if "result__snippet" in class_names:
             self._snippet_depth += 1
 
+    @override
     def handle_endtag(self, tag: str) -> None:
         """Close title/snippet regions when their tags end."""
         if tag == "a" and self._in_title:
@@ -42,6 +44,7 @@ class DuckDuckGoHTMLParser(HTMLParser):
         if tag in {"a", "div", "span"} and self._snippet_depth > 0:
             self._snippet_depth -= 1
 
+    @override
     def handle_data(self, data: str) -> None:
         """Capture title text and the first snippet text fragment."""
         if self._current is None:
@@ -73,6 +76,7 @@ class ReadableHTMLParser(HTMLParser):
         self._in_code = False
         self._current_code: list[str] = []
 
+    @override
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """Track title, heading, link, and code block regions."""
         attrs_map = {key: value or "" for key, value in attrs}
@@ -89,6 +93,7 @@ class ReadableHTMLParser(HTMLParser):
             self._in_code = True
             self._current_code = []
 
+    @override
     def handle_endtag(self, tag: str) -> None:
         """Finalize any tracked title, heading, or code block content."""
         if tag == "title":
@@ -108,6 +113,7 @@ class ReadableHTMLParser(HTMLParser):
             self._in_code = False
             self._current_code = []
 
+    @override
     def handle_data(self, data: str) -> None:
         """Accumulate text content for the currently active regions."""
         text = data.strip()

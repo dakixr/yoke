@@ -8,15 +8,15 @@ from pathlib import Path
 
 import pytest
 
-
-from yoke.agent.loop import RuntimeAgent
-from yoke.agent.models import Message, ToolCall, ToolFunction
-from yoke.agent.tools.command import ExecCommandTool
-from yoke.environment import environment_values
-from yoke.http.app import HttpAppSettings, create_app
 from tests.yoke.http.test_runtime_lifetime_regressions import (
     TOKEN,
 )
+from yoke.agent.loop import RuntimeAgent
+from yoke.agent.models import Message, ToolCall, ToolFunction
+from yoke.agent.tools.command import ExecCommandTool
+from yoke.ai.providers.base import ProviderDefaults
+from yoke.environment import environment_values
+from yoke.http.app import HttpAppSettings, create_app
 
 
 @pytest.fixture(autouse=True)
@@ -25,7 +25,7 @@ def api_environment_sandbox(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "runtime"))
 
 
-class EnvironmentProvider:
+class EnvironmentProvider(ProviderDefaults):
     def __init__(self, observed, barrier=None):
         self.observed = observed
         self.barrier = barrier

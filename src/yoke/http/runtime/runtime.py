@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from concurrent.futures import Executor
 from datetime import UTC, datetime
 from functools import partial
 from threading import Event
@@ -13,17 +12,16 @@ from time import monotonic
 from yoke.agent.observability import ToolTraceStore
 from yoke.agent.tools.command_process import CommandProcessManager
 from yoke.http.models.session import ActiveRuntimeInfo, InterruptData
-from yoke.http.reads.cache import SessionReadCache
-from yoke.http.reads.message_index import SessionMessageIndex
 from yoke.http.runtime.admission import TurnAdmission
+from yoke.http.runtime.agent_runs import SessionAgentRuns
+from yoke.http.runtime.collaborators import RuntimeServices, SessionRuntimeCore
 from yoke.http.runtime.execution import TurnExecutor
-from yoke.http.runtime.factory import SessionAgentFactory
 from yoke.http.runtime.finalization import TurnFinalizer
 from yoke.http.runtime.operations import SessionOperations
 from yoke.http.runtime.persistence import TurnPersistence, run_blocking
+from yoke.http.runtime.phase import Activity, Idle, TurnActive
 from yoke.http.runtime.resources import SessionRuntimeResources
 from yoke.http.runtime.status import RuntimeStatus
-from yoke.http.runtime.phase import Activity, Idle, TurnActive
 from yoke.http.runtime.title import SessionTitleAutomation
 from yoke.http.runtime.turns import (
     ReservedInput,
@@ -33,10 +31,8 @@ from yoke.http.runtime.workers import WorkerTracker
 from yoke.http.runtime.workspace import (
     require_runtime_workspace,
 )
-from yoke.http.services.event_broker import EventService
-from yoke.http.services.pending_input_service import PendingInputService
 from yoke.mcp.config import McpSessionPolicy
-from yoke.session import SessionRecord, SessionStore
+from yoke.session import SessionRecord
 from yoke.session.admissions import AdmissionRecord
 from yoke.session.workspace import WorkspaceBusy, WorkspaceUnavailable
 
@@ -46,21 +42,17 @@ LOGGER = logging.getLogger(__name__)
 class SessionRuntime:
     """Serialize admission and lifecycle through one asyncio gate."""
 
-    def __init__(
-        self,
-        session_id: str,
-        *,
-        store: SessionStore,
-        pending_inputs: PendingInputService,
-        events: EventService,
-        agent_factory: SessionAgentFactory,
-        read_cache: SessionReadCache,
-        message_index: SessionMessageIndex | None,
-        indexed_runtime_seed: bool,
-        executor: Executor,
-        storage_executor: Executor,
-        active_slots: asyncio.Semaphore,
-    ) -> None:
+    def __init__(self, session_id: str, services: RuntimeServices) -> None:
+        store = services.store
+        pending_inputs = services.pending_inputs
+        events = services.events
+        agent_factory = services.agent_factory
+        read_cache = services.read_cache
+        message_index = services.message_index
+        indexed_runtime_seed = services.indexed_runtime_seed
+        executor = services.executor
+        storage_executor = services.storage_executor
+        active_slots = services.active_slots
         self.session_id = session_id
         self.store = store
         self.pending_inputs = pending_inputs
@@ -110,33 +102,30 @@ class SessionRuntime:
             activity=self.activity,
             storage_executor=storage_executor,
         )
-        self.finalizer = TurnFinalizer(
-            session_id,
-            activity=self.activity,
+        core = SessionRuntimeCore(
+            session_id=session_id,
+            store=store,
             events=events,
+            activity=self.activity,
+            resources=self.resources,
+            persistence=self.persistence,
+            active_slots=active_slots,
+        )
+        self.finalizer = TurnFinalizer(
+            core,
             gate=self.gate,
             inputs=self.inputs,
             pending_inputs=pending_inputs,
-            persistence=self.persistence,
-            resources=self.resources,
-            store=store,
             tool_traces=self.tool_traces,
             storage_executor=storage_executor,
-            active_slots=active_slots,
             start=self.start,
         )
         self.execution = TurnExecutor(
-            session_id,
-            store=store,
-            events=events,
-            activity=self.activity,
-            resources=self.resources,
-            persistence=self.persistence,
+            core,
             automatic_title=self.automatic_title,
             tool_traces=self.tool_traces,
             workers=self.workers,
             executor=executor,
-            active_slots=active_slots,
             finalizer=self.finalizer,
             message_index=message_index,
             indexed_runtime_seed=indexed_runtime_seed,
@@ -145,15 +134,9 @@ class SessionRuntime:
             ),
         )
         self.operations = SessionOperations(
-            session_id,
-            store=store,
-            events=events,
-            activity=self.activity,
-            resources=self.resources,
-            persistence=self.persistence,
+            core,
             inputs=self.inputs,
             gate=self.gate,
-            active_slots=active_slots,
             executor=executor,
             storage_executor=storage_executor,
             start=self.start,
@@ -344,7 +327,7 @@ class SessionRuntime:
             if operation_task is not None:
                 try:
                     await asyncio.shield(operation_task)
-                except Exception:  # noqa: BLE001
+                except Exception:
                     LOGGER.exception(
                         "Session operation failed during runtime shutdown: %s",
                         self.session_id,
@@ -353,7 +336,7 @@ class SessionRuntime:
         finally:
             await self.resources.close()
 
-    def agent_run_registry(self):
+    def agent_run_registry(self) -> SessionAgentRuns:
         """Expose one observation scope across all clients' process managers."""
         self.resources.agent_runs.refresh()
         return self.resources.agent_runs

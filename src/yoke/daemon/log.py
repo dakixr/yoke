@@ -5,13 +5,13 @@ from __future__ import annotations
 import io
 import logging
 import sys
+from collections.abc import Callable, Generator
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from copy import copy, deepcopy
 from functools import partial
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Any, BinaryIO, TextIO
+from typing import Any, BinaryIO, TextIO, override
 
 from uvicorn.config import LOGGING_CONFIG
 from uvicorn.logging import AccessFormatter, DefaultFormatter
@@ -60,9 +60,11 @@ class _LogStream(io.TextIOBase):
         )
         self.handler.terminator = ""
 
+    @override
     def writable(self) -> bool:
         return True
 
+    @override
     def write(self, value: str) -> int:
         # Split large single writes too, so one traceback or tool print cannot
         # defeat the size bound. The handler serializes writes from threads.
@@ -80,16 +82,18 @@ class _LogStream(io.TextIOBase):
             )
         return len(value)
 
+    @override
     def flush(self) -> None:
         self.handler.flush()
 
+    @override
     def close(self) -> None:
         super().close()
         self.handler.close()
 
 
 @contextmanager
-def detached_stdio(path: Path) -> Iterator[None]:
+def detached_stdio(path: Path) -> Generator[None]:
     """Keep the current log and two 2 MiB backups, rotating throughout a run."""
     stream = _LogStream(path)
     try:
@@ -115,6 +119,7 @@ class _SanitizingFormatter(logging.Formatter):
         formatter = AccessFormatter if access else DefaultFormatter
         self._formatter = formatter(fmt=fmt, use_colors=use_colors)
 
+    @override
     def format(self, record: logging.LogRecord) -> str:
         return self._redact(self._formatter.format(copy(record)))
 
@@ -161,7 +166,7 @@ class _SanitizedStream:
 
 
 @contextmanager
-def sanitized_stdio(redact: Callable[[str], str]) -> Iterator[None]:
+def sanitized_stdio(redact: Callable[[str], str]) -> Generator[None]:
     """Cover direct prints to daemon stdio, including the detached log file."""
     with (
         redirect_stdout(_SanitizedStream(sys.stdout, redact)),

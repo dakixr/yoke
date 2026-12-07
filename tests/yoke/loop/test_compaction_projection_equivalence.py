@@ -1,24 +1,24 @@
 from __future__ import annotations
 
-# ruff: noqa: D100,D103,S101
-
 from collections.abc import Callable
 
 import pytest
 
+from tests.yoke.loop.request_state_support import conversation_cache_scope
 from yoke.agent.context import ContextManager
-from yoke.agent.conversation import project_conversation
 from yoke.agent.context.compaction_projection import (
     next_compaction_generation_from_active_path,
 )
-from tests.yoke.loop.request_state_support import conversation_cache_scope
-from yoke.agent.models import AgentContext
-from yoke.agent.models import ConversationEntry
-from yoke.agent.models import Message
-from yoke.agent.models import MessageLocalImageContentPart
-from yoke.agent.models import MessageTextContentPart
-from yoke.agent.models import ToolCall
-from yoke.agent.models import ToolFunction
+from yoke.agent.conversation import project_conversation
+from yoke.agent.models import (
+    AgentContext,
+    ConversationEntry,
+    Message,
+    MessageLocalImageContentPart,
+    MessageTextContentPart,
+    ToolCall,
+    ToolFunction,
+)
 from yoke.agent.session_tree import SessionTree
 
 Scenario = Callable[[], list[ConversationEntry]]

@@ -16,12 +16,21 @@ from yoke.http.services import thread_settlement as module
 from yoke.mcp.config import McpServerConfig
 from yoke.mcp.http_client import StreamableHttpClient
 
-CURRENT_TOOLS = (
-    "create_threads t3_thread_configure t3_thread_interrupt t3_thread_launch "
-    "t3_thread_list t3_thread_organize t3_thread_read t3_thread_search "
-    "t3_thread_send t3_thread_send_attachments t3_thread_transfer "
-    "t3_thread_update t3_thread_wait"
-).split()
+CURRENT_TOOLS = [
+    "create_threads",
+    "t3_thread_configure",
+    "t3_thread_interrupt",
+    "t3_thread_launch",
+    "t3_thread_list",
+    "t3_thread_organize",
+    "t3_thread_read",
+    "t3_thread_search",
+    "t3_thread_send",
+    "t3_thread_send_attachments",
+    "t3_thread_transfer",
+    "t3_thread_update",
+    "t3_thread_wait",
+]
 
 
 class FakeT3:

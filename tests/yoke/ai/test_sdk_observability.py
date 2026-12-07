@@ -1,31 +1,31 @@
-# ruff: noqa: D100, D101, D102, D103, S101
-
 from __future__ import annotations
 
 import asyncio
-from io import StringIO
 import json
+from io import StringIO
 from pathlib import Path
-from typing import cast
+from types import MappingProxyType
+from typing import cast, override
 
-from yoke.agent.models import Message
-from yoke.agent.models import ToolCall
-from yoke.agent.models import ToolFunction
+import pytest
+
+from yoke.agent.models import Message, ToolCall, ToolFunction
 from yoke.agent.tools import WorkspaceTool
-from yoke.ai import Agent
-from yoke.ai import AgentTraceEvent
-from yoke.ai import BatchTask
-from yoke.ai import CompositeObserver
-from yoke.ai import ConsoleObserver
-from yoke.ai import JsonlObserver
-from yoke.ai import RunConfig
-from yoke.ai import run_many
-from yoke.ai.providers.base import Provider
-from yoke.ai.sdk.observability import notify_observers
-from yoke.ai.sdk.observability import render_trace_event
+from yoke.ai import (
+    Agent,
+    AgentTraceEvent,
+    BatchTask,
+    CompositeObserver,
+    ConsoleObserver,
+    JsonlObserver,
+    RunConfig,
+    run_many,
+)
+from yoke.ai.providers.base import ProviderDefaults, emit_provider_event
+from yoke.ai.sdk.observability import notify_observers, render_trace_event
 
 
-class ScriptedProvider(Provider):
+class ScriptedProvider(ProviderDefaults):
     def __init__(self, responses: list[Message]) -> None:
         self.responses = responses
         self.index = 0
@@ -46,6 +46,7 @@ class InspectTool(WorkspaceTool):
     path: str
     api_token: str
 
+    @override
     def execute(self) -> dict[str, object]:
         return {"ok": True, "path": self.path}
 
@@ -283,6 +284,34 @@ def test_observer_failure_does_not_fail_agent(tmp_path: Path, caplog) -> None:
 
     assert result.output == "done"
     assert "Agent observer failed" in caplog.text
+
+
+def test_observer_snapshot_failure_does_not_fail_agent(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    class DiagnosticProvider(ProviderDefaults):
+        def complete(
+            self, messages: list[Message], tools: list[dict[str, object]]
+        ) -> Message:
+            emit_provider_event(
+                "provider_diagnostic",
+                {"labels": MappingProxyType({"transport": "mock"})},
+            )
+            return Message.assistant("done")
+
+    stream = StringIO()
+    agent = Agent(
+        provider=DiagnosticProvider(),
+        config=_config(tmp_path),
+        observer=ConsoleObserver("full", stream=stream),
+    )
+    try:
+        assert agent.prompt("continue").output == "done"
+    finally:
+        agent.close()
+
+    assert "Agent observer failed while handling provider_diagnostic" in caplog.text
+    assert "done" in stream.getvalue()
 
 
 def test_observers_receive_isolated_nested_payloads() -> None:

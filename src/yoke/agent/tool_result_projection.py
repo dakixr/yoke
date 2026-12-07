@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 import json
+from collections.abc import Callable
 from typing import cast
 
 from yoke.agent.models import Message
 from yoke.agent.tool_result_projection_command import project_command_result
-from yoke.agent.tool_result_toon import toon_array
-from yoke.agent.tool_result_toon import toon_field
-from yoke.agent.tool_result_toon import toon_table
+from yoke.agent.tool_result_toon import toon_array, toon_field, toon_table
 
 _SEARCH_RESULT_KEYS = {
     "ok",
@@ -57,7 +55,7 @@ def project_tool_results_for_provider(
     """Return provider messages with selected tool results compacted."""
     projected: list[Message] = []
     for message in messages:
-        projection_kind = message._provider_result_projection
+        projection_kind = message.provider_result_projection
         if (
             message.role != "tool"
             or not projection_kind
@@ -120,6 +118,34 @@ def _project_rg(result: dict[str, object]) -> str | None:
     return "\n".join(lines)
 
 
+def _flatten_rg_row(row: dict[str, object]) -> dict[str, object] | None:
+    """Fold one row's single submatch into columns; None rejects the table."""
+    submatches = row.get("submatches")
+    if submatches is None:
+        return row
+    if not isinstance(submatches, list) or any(
+        not isinstance(submatch, dict) or not set(submatch).issubset(_RG_SUBMATCH_KEYS)
+        for submatch in submatches
+    ):
+        return None
+    if row.get("kind") == "context":
+        if submatches:
+            return None
+        match_text = match_start = match_end = None
+    elif row.get("kind") == "match" and len(submatches) == 1:
+        submatch = cast(dict[str, object], submatches[0])
+        match_text = submatch.get("text")
+        match_start = submatch.get("start")
+        match_end = submatch.get("end")
+    else:
+        return None
+    return {key: value for key, value in row.items() if key != "submatches"} | {
+        "match": match_text,
+        "start": match_start,
+        "end": match_end,
+    }
+
+
 def _rg_table(rows: list[dict[str, object]]) -> str | None:
     if all("path" in row and "count" in row for row in rows):
         if any(not set(row).issubset(_RG_COUNT_ROW_KEYS) for row in rows):
@@ -137,35 +163,10 @@ def _rg_table(rows: list[dict[str, object]]) -> str | None:
         return None
     flattened_rows: list[dict[str, object]] = []
     for row in rows:
-        submatches = row.get("submatches")
-        if submatches is None:
-            flattened_rows.append(row)
-            continue
-        if not isinstance(submatches, list) or any(
-            not isinstance(submatch, dict)
-            or not set(submatch).issubset(_RG_SUBMATCH_KEYS)
-            for submatch in submatches
-        ):
+        flattened = _flatten_rg_row(row)
+        if flattened is None:
             return None
-        if row.get("kind") == "context":
-            if submatches:
-                return None
-            match_text = match_start = match_end = None
-        elif row.get("kind") == "match" and len(submatches) == 1:
-            submatch = cast(dict[str, object], submatches[0])
-            match_text = submatch.get("text")
-            match_start = submatch.get("start")
-            match_end = submatch.get("end")
-        else:
-            return None
-        flattened_rows.append(
-            {key: value for key, value in row.items() if key != "submatches"}
-            | {
-                "match": match_text,
-                "start": match_start,
-                "end": match_end,
-            }
-        )
+        flattened_rows.append(flattened)
 
     projected_rows = flattened_rows if has_submatches else rows
     has_non_match = any(row.get("kind") != "match" for row in projected_rows)
@@ -273,9 +274,11 @@ def _project_web_search(result: dict[str, object]) -> str | None:
     if isinstance(provider, str):
         lines.append(toon_field("provider", provider))
     lines.append(toon_table("results", normalized, fields))
-    for key in ("exhausted", "requestedResults", "returnedResults", "note"):
-        if key in result:
-            lines.append(toon_field(key, result[key]))
+    lines.extend(
+        toon_field(key, result[key])
+        for key in ("exhausted", "requestedResults", "returnedResults", "note")
+        if key in result
+    )
     return "\n".join(lines)
 
 

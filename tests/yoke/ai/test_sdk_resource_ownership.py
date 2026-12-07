@@ -1,29 +1,30 @@
 from __future__ import annotations
 
-# ruff: noqa: D100, D101, D102, D103, S101
-
 import asyncio
+import threading
 from collections.abc import Callable
 from pathlib import Path
-import threading
-from typing import ClassVar
+from typing import cast, override
 
 import pytest
 
 from yoke.agent.loop import in_process_tool as in_process_tool_module
-from yoke.agent.loop.in_process_tool import InProcessToolShutdownError
-from yoke.agent.loop.in_process_tool import execute_in_process_tool
 from yoke.agent.loop import resources as loop_resources
+from yoke.agent.loop.in_process_tool import (
+    InProcessToolShutdownError,
+    execute_in_process_tool,
+)
 from yoke.agent.models import Message
 from yoke.agent.tools import LocalTool
-from yoke.ai import Agent
-from yoke.ai import RunConfig
-from yoke.ai.sdk.resources import CloseAttempt
+from yoke.agent.tools.base import Closeable
+from yoke.ai import Agent, RunConfig
+from yoke.ai.providers.base import ProviderDefaults
+from yoke.ai.sdk.tracking import CloseAttempt
 
 
-class TrackingProvider:
-    supports_image_inputs: ClassVar[bool] = False
-    max_images_per_message: ClassVar[int | None] = None
+class TrackingProvider(ProviderDefaults):
+    supports_image_inputs = False
+    max_images_per_message = None
 
     def __init__(self) -> None:
         self.close_calls = 0
@@ -36,6 +37,7 @@ class TrackingProvider:
         del messages, tools
         return Message.assistant("done")
 
+    @override
     def close(self) -> None:
         self.close_calls += 1
 
@@ -45,6 +47,7 @@ class BlockingTool(LocalTool):
     description = "Block until the test releases this in-process tool."
     execute_in_process = True
 
+    @override
     def execute(self) -> dict[str, object]:
         started = self._context["started"]
         release = self._context["release"]
@@ -57,8 +60,9 @@ class BlockingTool(LocalTool):
         finished.set()
         return {"ok": True}
 
-    def owned_resources(self) -> tuple[object, ...]:
-        return (self._context["resource"],)
+    @override
+    def owned_resources(self) -> tuple[Closeable, ...]:
+        return (cast(Closeable, self._context["resource"]),)
 
 
 class TrackingResource:
@@ -218,13 +222,14 @@ def test_tool_resource_release_closes_every_resource_outside_lease_lock() -> Non
         name = "resource"
         description = "Own test resources."
 
+        @override
         def execute(self) -> dict[str, object]:
             return {"ok": True}
 
-        def owned_resources(self) -> tuple[object, ...]:
+        @override
+        def owned_resources(self) -> tuple[Closeable, ...]:
             resources = self._context["resources"]
-            assert isinstance(resources, tuple)
-            return resources
+            return cast(tuple[Closeable, ...], resources)
 
     resources = (
         FailingResource("first", first_error),
@@ -274,6 +279,7 @@ def test_provider_close_can_reenter_its_owning_agent_without_waiting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, async_reentry: bool
 ) -> None:
     class ReentrantProvider(TrackingProvider):
+        @override
         def close(self) -> None:
             super().close()
             if async_reentry:

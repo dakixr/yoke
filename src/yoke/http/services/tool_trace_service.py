@@ -27,12 +27,12 @@ from yoke.http.models.tool_trace import (
     ToolTraceOutputInfo,
     ToolTraceTime,
 )
+from yoke.http.reads.cache import SessionReadCache
+from yoke.http.reads.message_index import SessionMessageIndex
 from yoke.http.services.privacy import SessionPrivacy
 from yoke.http.services.redaction import redact_public_value
-from yoke.http.reads.message_index import SessionMessageIndex
-from yoke.http.reads.cache import SessionReadCache
 from yoke.http.services.tool_trace.window import call_window
-from yoke.session import SessionStore
+from yoke.session import SessionRecord, SessionStore
 
 MAX_PERSISTED_TRACE_CACHE_SESSIONS = 1
 
@@ -232,11 +232,9 @@ class ToolTraceService:
                 return cached
 
             messages = self.message_index.tool_trace_messages(session_id)
-            parsed = entries_from_messages(
-                messages
-                if messages is not None
-                else self._require_session(session_id).messages
-            )
+            if messages is None:
+                raise session_not_found()
+            parsed = entries_from_messages(messages)
             entries = tuple(parsed)
             by_id = {entry.tool_call_id: entry for entry in entries}
             if fingerprint == self._session_fingerprint(session_id):
@@ -352,7 +350,7 @@ class ToolTraceService:
             retention="runtime" if live else "session",
         )
 
-    def _require_session(self, session_id: str):  # noqa: ANN202
+    def _require_session(self, session_id: str) -> SessionRecord:
         self._require_exists(session_id)
         return self.read_cache.get(session_id).record
 
@@ -364,12 +362,11 @@ class ToolTraceService:
 def _status(
     value: str,
 ) -> Literal["pending", "running", "ok", "failed", "cancelled"]:
-    if value in {"pending", "running", "ok", "failed", "cancelled"}:
-        return cast(
-            Literal["pending", "running", "ok", "failed", "cancelled"],
-            value,
-        )
-    return "failed"
+    match value:
+        case "pending" | "running" | "ok" | "failed" | "cancelled":
+            return value
+        case _:
+            return "failed"
 
 
 def _redact_raw_arguments(value: str | None) -> str | None:

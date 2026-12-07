@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import time
-from typing import Any
 
 import httpx
 
+from yoke._json import is_mapping
 from yoke._tls import tls_verification_enabled
 from yoke.ai.providers.base import (
     ProviderError,
@@ -24,17 +24,17 @@ from .profiles import (
     QuotaSnapshot,
     QuotaWindow,
 )
+from .tokens import CodexAuthFile
 
 
-def query_codex_quota(auth_data: dict[str, Any]) -> QuotaSnapshot:
+def query_codex_quota(auth_data: CodexAuthFile) -> QuotaSnapshot:
     credentials = _credentials_from_codex_auth_payload(auth_data)
     updated_auth = auth_data
     if credentials.expires - int(time.time() * 1000) <= 60_000:
         credentials = refresh_openai_codex_token(credentials)
         updated_auth = _codex_auth_payload_with_credentials(auth_data, credentials)
-    usage = _fetch_codex_oauth_usage(credentials)
     return QuotaSnapshot(
-        default_limit=_parse_oauth_usage_limit(usage), updated_auth=updated_auth
+        default_limit=_fetch_codex_oauth_usage(credentials), updated_auth=updated_auth
     )
 
 
@@ -48,9 +48,12 @@ def score_quota_snapshot(snapshot: QuotaSnapshot) -> AccountScore:
     weekly_pace = _pace_for_window(weekly, default_window_minutes=10080)
     if weekly_used is not None and weekly_used >= 98:
         return AccountScore(score=float("inf"), rejected=True)
-    if session_used is not None and session_used >= 98:
-        if session_pace is None or session_pace.resets_in_seconds > 10 * 60:
-            return AccountScore(score=float("inf"), rejected=True)
+    if (
+        session_used is not None
+        and session_used >= 98
+        and (session_pace is None or session_pace.resets_in_seconds > 10 * 60)
+    ):
+        return AccountScore(score=float("inf"), rejected=True)
     score = 0.0
     score += float(session_used if session_used is not None else 999)
     score += float(weekly_used if weekly_used is not None else 999) * 2
@@ -88,18 +91,19 @@ def _pace_pressure(
 
 
 def _credentials_from_codex_auth_payload(
-    auth_data: dict[str, Any],
+    auth_data: CodexAuthFile,
 ) -> OAuthCredentials:
     return CodexProfile("quota-probe", auth_data).credentials()
 
 
 def _codex_auth_payload_with_credentials(
-    auth_data: dict[str, Any], credentials: OAuthCredentials
-) -> dict[str, Any]:
+    auth_data: CodexAuthFile, credentials: OAuthCredentials
+) -> CodexAuthFile:
     return CodexProfile("quota-probe", auth_data).with_credentials(credentials)
 
 
-def _fetch_codex_oauth_usage(credentials: OAuthCredentials) -> dict[str, Any]:
+def _fetch_codex_oauth_usage(credentials: OAuthCredentials) -> QuotaLimit | None:
+    """Fetch the OAuth usage endpoint and parse its default rate limit."""
     headers = {
         "Authorization": f"Bearer {credentials.access}",
         "ChatGPT-Account-Id": credentials.account_id,
@@ -125,14 +129,10 @@ def _fetch_codex_oauth_usage(credentials: OAuthCredentials) -> dict[str, Any]:
         raise ProviderError(
             "Codex OAuth usage endpoint returned invalid JSON."
         ) from exc
-    if not isinstance(payload, dict):
+    if not is_mapping(payload):
         raise ProviderError("Codex OAuth usage endpoint returned invalid payload.")
-    return payload
-
-
-def _parse_oauth_usage_limit(payload: dict[str, Any]) -> QuotaLimit | None:
     rate_limit = payload.get("rate_limit")
-    if not isinstance(rate_limit, dict):
+    if not is_mapping(rate_limit):
         return None
     return _normalize_quota_limit(
         QuotaLimit(
@@ -142,8 +142,8 @@ def _parse_oauth_usage_limit(payload: dict[str, Any]) -> QuotaLimit | None:
     )
 
 
-def _parse_oauth_usage_window(raw: Any) -> QuotaWindow | None:
-    if not isinstance(raw, dict):
+def _parse_oauth_usage_window(raw: object) -> QuotaWindow | None:
+    if not is_mapping(raw):
         return None
     used = raw.get("used_percent")
     resets = raw.get("reset_at")

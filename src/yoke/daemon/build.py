@@ -41,7 +41,8 @@ def fresh_build_id() -> str:
 
 
 @lru_cache(maxsize=1)
-def _recent_disk_build_id(source: str, interval: int) -> str:
+def _recent_disk_build_id(_source: str, _interval: int) -> str:
+    # The arguments only key the cache: a new interval forces a fresh read.
     return _disk_build_id()
 
 

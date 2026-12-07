@@ -1,16 +1,15 @@
 from __future__ import annotations
 
-# ruff: noqa: D100, D103, S101
-
-from pathlib import Path
 import subprocess
 import threading
 import time
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
 
+from yoke.agent.models import MessageImageURLContentPart
 from yoke.agent.tools import (
     AttachImageTool,
     CommandTool,
@@ -18,19 +17,13 @@ from yoke.agent.tools import (
     LocalTool,
     ProcessReadTool,
     ReadTool,
-    WriteTool,
     WriteStdinTool,
-)
-from yoke.agent.models import MessageImageURLContentPart
-from yoke.agent.truncate import truncate_head
-from yoke.agent.tools.command_process.types import (
-    CommandProcessResult,
-    clamp_exec_yield_time,
-    clamp_write_yield_time,
+    WriteTool,
 )
 from yoke.agent.tools.command_process import (
     CommandProcessManager,
 )
+from yoke.agent.truncate import truncate_head
 
 
 def as_dict(value: object) -> dict[str, Any]:
@@ -173,53 +166,6 @@ def test_read_defaults_to_first_150_lines_and_reports_next_offset(
     assert "details" not in result
 
 
-def test_exec_yield_honors_the_documented_five_minute_limit() -> None:
-    assert clamp_exec_yield_time(300_000) == 300_000
-    assert clamp_exec_yield_time(500_000) == 300_000
-
-
-def test_command_manager_passes_five_minute_wait_to_process(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    waits: list[int] = []
-
-    class FinishedCommand:
-        session_id = 91_001
-
-        def wait_and_consume(
-            self,
-            yield_time_ms: int,
-            *,
-            cancel_requested: object,
-        ) -> CommandProcessResult:
-            del cancel_requested
-            waits.append(yield_time_ms)
-            return CommandProcessResult(
-                session_id=None,
-                exit_code=0,
-                output="done",
-                wall_time_seconds=0,
-                original_output_bytes=4,
-            )
-
-    manager = CommandProcessManager()
-    monkeypatch.setattr(manager, "_spawn", lambda *_args, **_kwargs: FinishedCommand())
-
-    result = manager.exec_command(
-        command="ignored",
-        cwd=tmp_path,
-        tty=False,
-        yield_time_ms=300_000,
-        shell=None,
-        login=True,
-        cancel_requested=None,
-    )
-
-    assert result.exit_code == 0
-    assert waits == [300_000]
-
-
 def test_command_tool_requires_exactly_one_execution_mode(tmp_path: Path) -> None:
     tool = CommandTool.bind(root=tmp_path)
 
@@ -268,15 +214,8 @@ def test_command_process_close_waits_for_in_flight_spawn(
 
     def execute() -> None:
         try:
-            manager.exec_command(
-                command="ignored",
-                cwd=tmp_path,
-                tty=False,
-                yield_time_ms=250,
-                shell=None,
-                login=True,
-                cancel_requested=None,
-            )
+            managed = manager.spawn("ignored", tmp_path, False, None, True)
+            manager.complete(managed.session_id)
         except BaseException as exc:  # pragma: no cover - assertion below
             errors.append(exc)
 
@@ -332,11 +271,6 @@ def test_final_release_is_atomic_with_acquire(monkeypatch) -> None:
         allow_close.set()
         releaser.join(timeout=5)
     assert not releaser.is_alive()
-
-
-def test_write_stdin_poll_yield_clamps_to_one_hour() -> None:
-    assert clamp_write_yield_time(3_700_000, has_input=False) == 3_600_000
-    assert clamp_write_yield_time(300_000, has_input=True) == 30_000
 
 
 def test_process_read_schema_accepts_one_hour_wait(tmp_path: Path) -> None:

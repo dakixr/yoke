@@ -6,15 +6,15 @@ import ipaddress
 import os
 import secrets
 import socket
+import webbrowser
 from pathlib import Path
 from types import FrameType
+from typing import override
 from urllib.parse import urlencode
-import webbrowser
 
 import uvicorn
 
-from yoke.http.app import HttpAppSettings
-from yoke.http.app import create_app
+from yoke.http.app import HttpAppSettings, create_app
 from yoke.http.services.event_broker import GlobalEventBroker
 
 
@@ -25,6 +25,7 @@ class _YokeServer(uvicorn.Server):
         super().__init__(config)
         self._broker = broker
 
+    @override
     def handle_exit(self, sig: int, frame: FrameType | None) -> None:
         self._broker.close()
         super().handle_exit(sig, frame)

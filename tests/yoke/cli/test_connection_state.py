@@ -6,11 +6,12 @@ import httpx
 import pytest
 
 from yoke.cli.backend.connection_state import (
-    ConnectionPhase as P,
-    ConnectionState,
     EDGES,
+    ConnectionState,
 )
-
+from yoke.cli.backend.connection_state import (
+    ConnectionPhase as P,
+)
 
 from .terminal_daemon_support import terminal as terminal
 
@@ -49,6 +50,7 @@ def test_switch_atomically_resets_cursor_and_fences_recovery():
 
 def test_get_does_not_replay_after_session_switch(terminal, tmp_path, monkeypatch):
     from contextlib import contextmanager
+
     from yoke.cli.backend import connection as module
 
     backend = terminal.backend("one", root=tmp_path)

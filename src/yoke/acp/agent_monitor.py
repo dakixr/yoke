@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, assert_never
 
 from yoke.acp.observation.agents import AgentRoster, Update
 from yoke.acp.observation.errors import NativeHttpError
-from yoke.acp.observation.events import Invalidations
+from yoke.acp.observation.hub import (
+    HubEvent,
+    NativeEventHub,
+    ReconcileTick,
+    StreamConnected,
+    StreamDisconnected,
+    StreamEvent,
+    Tick,
+)
 
 if TYPE_CHECKING:
     from yoke.acp.native import NativeClient
@@ -24,28 +31,30 @@ class AgentMonitor:
         self,
         native: NativeClient,
         *,
-        reconciliation_tick: Callable[[], Awaitable[None]] | None = None,
-        reconnect_tick: Callable[[], Awaitable[None]] | None = None,
+        reconciliation_tick: Tick | None = None,
+        reconnect_tick: Tick | None = None,
     ) -> None:
         self.native = native
         self._lock = asyncio.Lock()
         self._sessions: dict[str, AgentRoster] = {}
-        self._watch_task: asyncio.Task[None] | None = None
         self._closed = False
         self._unsupported = False
         self._capability_checked = False
-        self._tick = reconciliation_tick or self._reconciliation_tick
-        self._retry = reconnect_tick or self._reconnect_tick
-        self._hub_subscription = False
-        self._use_hub = reconciliation_tick is None and reconnect_tick is None
+        self._subscribed = False
+        self._owns_hub = reconciliation_tick is not None or reconnect_tick is not None
+        self._hub = (
+            NativeEventHub(
+                native,
+                reconciliation_tick=reconciliation_tick,
+                reconnect_tick=reconnect_tick,
+            )
+            if self._owns_hub
+            else native.event_hub
+        )
 
-    @staticmethod
-    async def _reconciliation_tick() -> None:
-        await asyncio.sleep(15)
-
-    @staticmethod
-    async def _reconnect_tick() -> None:
-        await asyncio.sleep(1)
+    @property
+    def active(self) -> bool:
+        return self._subscribed and self._hub.active
 
     async def attach(self, session_id: str, update: Update) -> None:
         """Replay an initial roster without requiring a prompt or process tool."""
@@ -53,48 +62,58 @@ class AgentMonitor:
             if self._closed or self._unsupported:
                 return
             if not self._capability_checked:
-                try:
-                    async with asyncio.timeout(10):
-                        spec = await self.native.request("GET", "openapi.json")
-                    self._unsupported = "get" not in spec.get("paths", {}).get(
-                        "/api/v1/agent-run", {}
-                    )
-                    self._capability_checked = True
-                except Exception:  # noqa: BLE001 - try the endpoint if discovery fails
-                    pass
+                await self._check_capability()
                 if self._unsupported:
                     return
             self._sessions[session_id] = AgentRoster(session_id, update)
             try:
                 await self._refresh(session_id)
-            except Exception:  # noqa: BLE001 - observation cannot break session load
+            except Exception:  # noqa: BLE001 - agent observation is optional; session attach must not fail
                 LOGGER.warning("Initial agent observation unavailable")
             if self._unsupported:
                 self._sessions.clear()
-            elif self._use_hub and self._sessions and not self._hub_subscription:
-                await self.native.event_hub.subscribe(self._on_event)
-                self._hub_subscription = True
-            elif (
-                not self._use_hub
-                and self._sessions
-                and (self._watch_task is None or self._watch_task.done())
-            ):
-                self._watch_task = asyncio.create_task(self._watch())
+            elif self._sessions and not self._subscribed:
+                await self._hub.subscribe(self._on_event)
+                self._subscribed = True
 
-    async def _on_event(self, event: dict[str, object] | None) -> None:
-        # Only agent-run changes, reconcile ticks and disconnects need a read.
-        if event is not None and event.get("type") not in (
-            "session.agent.updated",
-            "__disconnected__",
-        ):
-            return
-        async with self._lock:
-            if event is not None and event.get("type") == "__disconnected__":
-                await self._lost()
+    async def _check_capability(self) -> None:
+        try:
+            async with asyncio.timeout(10):
+                spec = await self.native.request("GET", "openapi.json")
+            paths = spec.get("paths") if isinstance(spec, dict) else None
+            route = paths.get("/api/v1/agent-run") if isinstance(paths, dict) else None
+            self._unsupported = not isinstance(route, dict) or "get" not in route
+            self._capability_checked = True
+        except Exception:  # noqa: BLE001 - falls back to probing the endpoint when OpenAPI discovery fails
+            # Try the endpoint directly if OpenAPI discovery is unavailable.
+            pass
+
+    async def _on_event(self, event: HubEvent) -> None:
+        match event:
+            case StreamDisconnected():
+                async with self._lock:
+                    await self._lost()
+            case ReconcileTick() | StreamConnected():
+                # Every connect re-reads: it closes the race between the
+                # initial snapshot and the stream subscription.
+                async with self._lock:
+                    await self._refresh_sessions(None)
+            case StreamEvent(type="session.agent.updated", session_id=session_id):
+                async with self._lock:
+                    await self._refresh_sessions(session_id)
+            case StreamEvent():
                 return
-            for session_id in list(self._sessions):
-                if event is None or event.get("sessionID") == session_id:
-                    await self._refresh(session_id)
+            case _:
+                assert_never(event)
+
+    async def _refresh_sessions(self, target: str | None) -> None:
+        for session_id in list(self._sessions):
+            if target is None or target == session_id:
+                await self._refresh(session_id)
+        if self._unsupported:
+            await self._lost()
+            self._sessions.clear()
+            await self._unsubscribe()
 
     async def _refresh(self, session_id: str) -> None:
         try:
@@ -113,106 +132,42 @@ class AgentMonitor:
                 return
             raise
         await self._sessions[session_id].reconcile(items)
-        # A successful endpoint read establishes support even if the earlier
-        # OpenAPI request failed. A later session 404 is not a daemon downgrade.
+        # A successful read establishes support even if OpenAPI discovery failed.
         self._capability_checked = True
-
-    async def _watch(self) -> None:
-        while not self._closed and not self._unsupported and self._sessions:
-            queue = Invalidations("session.agent.updated")
-            ready = asyncio.Event()
-            stream = asyncio.create_task(self.native.events(queue, ready))
-            tick = asyncio.ensure_future(self._tick())
-            try:
-                await asyncio.wait_for(ready.wait(), 10)
-                if stream.done():
-                    await stream
-                    raise RuntimeError("Agent event stream ended")
-                # This second read closes the initial snapshot/subscribe race,
-                # and every reconnect starts with an authoritative roster.
-                async with self._lock:
-                    for session_id in list(self._sessions):
-                        await self._refresh(session_id)
-                while not self._unsupported and self._sessions:
-                    incoming = asyncio.create_task(queue.get())
-                    try:
-                        done, _ = await asyncio.wait(
-                            (incoming, stream, tick),
-                            return_when=asyncio.FIRST_COMPLETED,
-                        )
-                        if stream in done:
-                            await stream
-                            raise RuntimeError("Agent event stream ended")
-                        refresh_all = tick in done
-                        if refresh_all:
-                            await tick
-                            tick = asyncio.ensure_future(self._tick())
-                        owner = (
-                            incoming.result()["sessionID"] if incoming in done else None
-                        )
-                        async with self._lock:
-                            for session_id in list(self._sessions):
-                                if refresh_all or session_id == owner:
-                                    await self._refresh(session_id)
-                    finally:
-                        incoming.cancel()
-                        await asyncio.gather(incoming, return_exceptions=True)
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 - reconnect instead of claiming job failure
-                LOGGER.warning("Agent observation disconnected; will reconcile")
-                async with self._lock:
-                    await self._lost()
-            finally:
-                stream.cancel()
-                tick.cancel()
-                await asyncio.gather(stream, tick, return_exceptions=True)
-            if self._unsupported:
-                async with self._lock:
-                    await self._lost()
-                    self._sessions.clear()
-            if not self._unsupported:
-                await self._retry()
 
     async def _lost(self) -> None:
         for roster in self._sessions.values():
-            try:
-                async with asyncio.timeout(5):
-                    await roster.lost()
-            except Exception:  # noqa: BLE001 - release other observers after peer failure
-                LOGGER.warning("Could not publish lost agent observation")
+            await self._publish_lost(roster, "Could not publish lost agent observation")
+
+    @staticmethod
+    async def _publish_lost(roster: AgentRoster, warning: str) -> None:
+        try:
+            async with asyncio.timeout(5):
+                await roster.lost()
+        except Exception:  # noqa: BLE001 - lost-roster publish is best effort for each session
+            LOGGER.warning(warning)
+
+    async def _unsubscribe(self) -> None:
+        if self._subscribed:
+            self._subscribed = False
+            await self._hub.unsubscribe(self._on_event)
 
     async def detach(self, session_id: str) -> None:
         """Release one session's observation without signalling any process."""
         async with self._lock:
             roster = self._sessions.pop(session_id, None)
             if roster is not None:
-                try:
-                    async with asyncio.timeout(5):
-                        await roster.lost()
-                except Exception:  # noqa: BLE001 - a closed ACP peer cannot receive updates
-                    LOGGER.warning("Could not close agent observation")
-            watch = self._watch_task if not self._sessions else None
-            if watch is not None:
-                watch.cancel()
-                self._watch_task = None
-        if watch is not None:
-            await asyncio.gather(watch, return_exceptions=True)
-        if not self._sessions and self._hub_subscription:
-            await self.native.event_hub.unsubscribe(self._on_event)
-            self._hub_subscription = False
+                await self._publish_lost(roster, "Could not close agent observation")
+            empty = not self._sessions
+        if empty:
+            await self._unsubscribe()
 
     async def close(self) -> None:
         """Close every watcher, leaving native jobs untouched."""
         self._closed = True
-        if self._hub_subscription:
-            await self.native.event_hub.unsubscribe(self._on_event)
-            self._hub_subscription = False
-        watch = self._watch_task
-        if watch is not None:
-            watch.cancel()
-            await asyncio.gather(watch, return_exceptions=True)
+        await self._unsubscribe()
+        if self._owns_hub:
+            await self._hub.close()
         async with self._lock:
             await self._lost()
             self._sessions.clear()
-            self._watch_task = None

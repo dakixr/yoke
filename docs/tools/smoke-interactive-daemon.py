@@ -21,14 +21,39 @@ import subprocess
 import sys
 import termios
 import time
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import NotRequired, TypedDict
 
 import httpx
 
 from yoke._version import __version__
 
 ANSI = re.compile(r"\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-_]")
+
+QueryParams = dict[str, str | int]
+
+
+class DaemonInfo(TypedDict):
+    pid: int
+
+
+class WaitResult(TypedDict):
+    state: str
+
+
+class ContentPart(TypedDict):
+    text: NotRequired[str]
+
+
+class Message(TypedDict):
+    type: str
+    content: list[ContentPart]
+
+
+class ToolCall(TypedDict):
+    status: str
 
 
 class PtySession:
@@ -48,18 +73,16 @@ class PtySession:
         )
         self.environment = {
             **os.environ,
-            **{
-                "HOME": str(home),
-                "USERPROFILE": str(home),
-                "YOKE_DB_PATH": str(root / "data" / "yoke.db"),
-                "YOKE_SESSION_DIR": str(root / "data"),
-                "XDG_RUNTIME_DIR": str(root / "run"),
-                "YOKE_DAEMON_PORT": "0",
-                "YOKE_DAEMON_IDLE_GRACE": "10",
-                "YOKE_PROVIDER_LOGS_DIR": str(root / "provider-logs"),
-                "TERM": "xterm-256color",
-                "PROMPT_TOOLKIT_NO_CPR": "1",
-            },
+            "HOME": str(home),
+            "USERPROFILE": str(home),
+            "YOKE_DB_PATH": str(root / "data" / "yoke.db"),
+            "YOKE_SESSION_DIR": str(root / "data"),
+            "XDG_RUNTIME_DIR": str(root / "run"),
+            "YOKE_DAEMON_PORT": "0",
+            "YOKE_DAEMON_IDLE_GRACE": "10",
+            "YOKE_PROVIDER_LOGS_DIR": str(root / "provider-logs"),
+            "TERM": "xterm-256color",
+            "PROMPT_TOOLKIT_NO_CPR": "1",
         }
         for name in ("YOKE_DAEMON_BUILD_ID", "YOKE_DAEMON_PROTOCOL", "YOKE_HTTP_TOKEN"):
             self.environment.pop(name, None)
@@ -101,7 +124,7 @@ class PtySession:
         self.raw.extend(chunk)
         self.terminal.feed(self.decoder.decode(chunk))
 
-    def until(self, probe, *, timeout: float = 90) -> None:
+    def until(self, probe: Callable[[], bool], *, timeout: float = 90) -> None:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             self.read()
@@ -116,17 +139,47 @@ class PtySession:
                 )
         raise AssertionError(f"Timed out in smoke {self.case}: {self.text()}")
 
-    def request(self, method: str, route: str, **kwargs):
-        return (
-            self.http.request(method, route, **kwargs).raise_for_status().json()["data"]
-        )
+    def request(
+        self,
+        method: str,
+        route: str,
+        *,
+        params: QueryParams | None = None,
+        payload: dict[str, object] | None = None,
+    ) -> httpx.Response:
+        return self.http.request(
+            method, route, params=params, json=payload
+        ).raise_for_status()
 
-    def session(self, method: str, suffix: str = "", **kwargs):
-        return self.request(method, f"session/{self.session_id}{suffix}", **kwargs)
+    def session(
+        self, method: str, suffix: str = "", *, params: QueryParams | None = None
+    ) -> httpx.Response:
+        return self.request(method, f"session/{self.session_id}{suffix}", params=params)
+
+    def daemon_pid(self) -> int:
+        info: DaemonInfo = self.request("GET", "daemon").json()["data"]
+        return info["pid"]
+
+    def messages(self) -> list[Message]:
+        response = self.session(
+            "GET", "/message", params={"order": "asc", "limit": 200}
+        )
+        values: list[Message] = response.json()["data"]
+        return values
+
+    def wait_state(self) -> str:
+        response = self.session("POST", "/wait", params={"timeoutMs": 100})
+        result: WaitResult = response.json()["data"]
+        return result["state"]
+
+    def tool_calls(self) -> list[ToolCall]:
+        response = self.session("GET", "/tool-call", params={"limit": 200})
+        values: list[ToolCall] = response.json()["data"]
+        return values
 
     def start(self) -> None:
         self.until(lambda: f"Version {__version__}".encode() in self.raw)
-        self.pids.append(self.request("GET", "daemon")["pid"])
+        self.pids.append(self.daemon_pid())
         self.send("/info")
         self.until(lambda: "Session info:" in self.text())
 
@@ -156,26 +209,18 @@ class PtySession:
         )
 
     def answer(self, marker: str) -> None:
-        def complete():
-            values = self.session(
-                "GET", "/message", params={"order": "asc", "limit": 200}
-            )
+        def complete() -> bool:
             return any(
                 item["type"] == "assistant"
                 and any(
                     part.get("text", "").strip() == marker
                     for part in item.get("content", [])
                 )
-                for item in values
+                for item in self.messages()
             )
 
         self.until(complete)
-        self.until(
-            lambda: (
-                self.session("POST", "/wait", params={"timeoutMs": 100})["state"]
-                == "idle"
-            )
-        )
+        self.until(lambda: self.wait_state() == "idle")
         self.until(lambda: marker in self.text())
         # Settlement precedes the UI's transcript fetch and scrollback batch.
         deadline = time.monotonic() + 0.5
@@ -184,10 +229,7 @@ class PtySession:
 
     def running_tool(self) -> None:
         self.until(
-            lambda: any(
-                item["status"] == "running"
-                for item in self.session("GET", "/tool-call", params={"limit": 200})
-            )
+            lambda: any(item["status"] == "running" for item in self.tool_calls())
         )
 
     def curl(self, method: str, suffix: str, data: dict[str, object]) -> None:
@@ -214,9 +256,7 @@ class PtySession:
         assert result.returncode == 0, result.stderr + result.stdout
 
     def finish(self) -> dict[str, object]:
-        messages = self.session(
-            "GET", "/message", params={"order": "asc", "limit": 200}
-        )
+        messages = self.messages()
         prompts = [
             "".join(part.get("text", "") for part in item["content"])
             for item in messages
@@ -248,8 +288,8 @@ class PtySession:
             self.process.terminate()
             self.process.wait(timeout=5)
         try:
-            pid = self.request("GET", "daemon")["pid"]
-            self.request("POST", "daemon/stop", json={"force": True})
+            pid = self.daemon_pid()
+            self.request("POST", "daemon/stop", payload={"force": True})
             deadline = time.monotonic() + 8
             while (
                 Path(f"/proc/{pid}/cmdline").exists()
@@ -352,7 +392,7 @@ def smoke(case: str, output: Path, model: str) -> dict[str, object]:
                 os.kill(cli.pids[0], signal.SIGKILL)
                 cli.send("Reply with exactly `AFTER-RESTART-OK` and no punctuation.")
                 cli.answer("AFTER-RESTART-OK")
-                cli.pids.append(cli.request("GET", "daemon")["pid"])
+                cli.pids.append(cli.daemon_pid())
                 assert cli.pids[0] != cli.pids[1]
                 cli.frame("SIGKILL and reattachment")
             return cli.finish()

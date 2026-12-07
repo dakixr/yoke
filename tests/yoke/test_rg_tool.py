@@ -1,18 +1,15 @@
 from __future__ import annotations
 
-# ruff: noqa: D100, D103, S101
-
 import json
 import subprocess
 from pathlib import Path
-from typing import Any
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
 
-from yoke.agent.tools import RipgrepTool
 import yoke.agent.tools.rg as rg_module
+from yoke.agent.tools import RipgrepTool
 
 
 def _execute_rg(
@@ -130,12 +127,12 @@ def test_rg_typed_command_uses_structured_options(tmp_path: Path) -> None:
     assert command[:2] == ["rg", "--json"]
     assert command.count("--regexp") == 2
     assert command.count("--glob") == 2
-    assert ["--before-context", "2"] == command[
+    assert command[
         command.index("--before-context") : command.index("--before-context") + 2
-    ]
-    assert ["--after-context", "3"] == command[
+    ] == ["--before-context", "2"]
+    assert command[
         command.index("--after-context") : command.index("--after-context") + 2
-    ]
+    ] == ["--after-context", "3"]
     assert command[-3:] == ["--", "src", "tests"]
     assert "|" not in command
 
@@ -151,7 +148,6 @@ def test_rg_count_mode_parses_typed_counts(tmp_path: Path) -> None:
     result = tool._render_output(
         "one.py\x002\ntwo.py\x001\n",
         "",
-        ["rg"],
         0,
     )
 
@@ -168,7 +164,7 @@ def test_rg_json_parser_ignores_non_object_json(tmp_path: Path) -> None:
         RipgrepTool.bind(root=tmp_path).parse_arguments({"patterns": ["needle"]}),
     )
 
-    result = tool._render_output("2\n", "", ["rg"], 0)
+    result = tool._render_output("2\n", "", 0)
 
     assert result["ok"] is True
     assert result["output"] == []
@@ -205,7 +201,7 @@ def test_rg_context_events_are_returned(tmp_path: Path) -> None:
         )
     )
 
-    result = tool._render_output(stdout, "", ["rg"], 0)
+    result = tool._render_output(stdout, "", 0)
 
     output = cast(list[dict[str, object]], result["output"])
     assert [item["kind"] for item in output] == ["context", "match"]
@@ -223,8 +219,8 @@ def test_rg_nul_parsers_preserve_newlines_in_paths(tmp_path: Path) -> None:
         ),
     )
 
-    files_result = files_tool._render_output("plain\x00line\nname\x00", "", ["rg"], 0)
-    count_result = count_tool._render_output("line\nname\x002\n", "", ["rg"], 0)
+    files_result = files_tool._render_output("plain\x00line\nname\x00", "", 0)
+    count_result = count_tool._render_output("line\nname\x002\n", "", 0)
 
     assert files_result["output"] == ["plain", "line\nname"]
     assert count_result["output"] == [{"path": "line\nname", "count": 2}]
@@ -238,22 +234,8 @@ def test_rg_bounds_failure_diagnostics(tmp_path: Path) -> None:
         ),
     )
 
-    result = tool._render_output("", "x" * 200, ["rg"], 2)
+    result = tool._render_output("", "x" * 200, 2)
 
     assert result["ok"] is False
     assert len(cast(str, result["error"])) == 20
     assert result["truncated"] is True
-
-
-def test_rg_command_size_does_not_consume_result_budget(tmp_path: Path) -> None:
-    tool = cast(
-        RipgrepTool,
-        RipgrepTool.bind(root=tmp_path).parse_arguments(
-            {"mode": "files", "max_output_chars": 80}
-        ),
-    )
-    command = ["rg", *["x" * 100 for _ in range(20)]]
-
-    result = tool._render_output("a.py\x00", "", command, 0)
-
-    assert result == {"ok": True, "output": ["a.py"], "exit_code": 0}

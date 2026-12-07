@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Literal
 
 from yoke.agent.compaction import force_compact_agent
-from yoke.environment import execution_environment
 from yoke.agent.loop.agent import RuntimeAgent
 from yoke.agent.provider_selection import (
     ProviderSessionState,
@@ -24,16 +23,16 @@ from yoke.agent.session_tree import SessionTree
 from yoke.agent.skills import activate_skills, load_skill_registry
 from yoke.agent.skills.models import ActiveSkill
 from yoke.agent.skills.paths import default_skill_dirs
+from yoke.environment import execution_environment
 from yoke.http.errors import ApiError, session_not_found
 from yoke.http.models.client_session import ClientSessionRequest
-from yoke.http.runtime.admission import TurnAdmission
 from yoke.http.reads.message_index import SessionMessageIndex
-from yoke.http.runtime.start import indexed_runtime_start
+from yoke.http.runtime.admission import TurnAdmission
+from yoke.http.runtime.collaborators import SessionRuntimeCore
 from yoke.http.runtime.factory import http_session_usage_metric_context
-from yoke.http.runtime.persistence import TurnPersistence, run_blocking
-from yoke.http.runtime.resources import SessionRuntimeResources
-from yoke.http.runtime.status import RuntimeStatus
+from yoke.http.runtime.persistence import run_blocking
 from yoke.http.runtime.phase import Idle, OperationActive
+from yoke.http.runtime.start import indexed_runtime_start
 from yoke.http.runtime.title import SessionTitleAutomation
 from yoke.http.runtime.turns import (
     ReservedInput,
@@ -45,9 +44,8 @@ from yoke.http.runtime.workspace import (
     uses_workspace,
 )
 from yoke.http.services.client_session import ClientSession
-from yoke.http.services.event_broker import EventService
 from yoke.http.services.human_input_service import HumanInputService
-from yoke.session import SessionRecord, SessionStore
+from yoke.session import SessionRecord
 from yoke.session.workspace import (
     WorkspaceBusy,
     WorkspaceConflict,
@@ -64,16 +62,10 @@ class SessionOperations:
 
     def __init__(
         self,
-        session_id: str,
+        core: SessionRuntimeCore,
         *,
-        store: SessionStore,
-        events: EventService,
-        activity: RuntimeStatus,
-        resources: SessionRuntimeResources,
-        persistence: TurnPersistence,
         inputs: TurnAdmission,
         gate: asyncio.Lock,
-        active_slots: asyncio.Semaphore,
         executor: Executor,
         storage_executor: Executor,
         start: Callable[[ReservedInput], None],
@@ -81,15 +73,15 @@ class SessionOperations:
         workers: WorkerTracker,
         message_index: SessionMessageIndex | None = None,
     ) -> None:
-        self.session_id = session_id
-        self.store = store
-        self.events = events
-        self.activity = activity
-        self.resources = resources
-        self.persistence = persistence
+        self.session_id = core.session_id
+        self.store = core.store
+        self.events = core.events
+        self.activity = core.activity
+        self.resources = core.resources
+        self.persistence = core.persistence
         self.inputs = inputs
         self.gate = gate
-        self.active_slots = active_slots
+        self.active_slots = core.active_slots
         self.executor = executor
         self.storage_executor = storage_executor
         self.start = start
@@ -187,7 +179,7 @@ class SessionOperations:
                     await asyncio.shield(worker)
                 except asyncio.CancelledError:
                     continue
-                except Exception:  # noqa: BLE001
+                except Exception:
                     LOGGER.exception(
                         "Cancelled operation worker failed for %s", self.session_id
                     )
@@ -299,7 +291,7 @@ class SessionOperations:
                     payload = await self._worker(self._compact_sync)
                 await self._finish_operation_success(operation)
                 return payload
-        except Exception:  # accepted operations settle into runtime status
+        except Exception:  # noqa: BLE001 - accepted operations settle into runtime status
             async with self.gate:
                 if (
                     self.activity.active is not None

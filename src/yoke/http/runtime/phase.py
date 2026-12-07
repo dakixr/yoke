@@ -76,9 +76,12 @@ def next_phase(current: RuntimePhase, new: RuntimePhase) -> RuntimePhase:
     """Validate an edge and preserve the identity of an active execution."""
     if type(new) not in RUNTIME_TRANSITIONS[type(current)]:
         raise IllegalTransition(f"{phase_name(current)} -> {phase_name(new)}")
-    if isinstance(current, TurnActive) and isinstance(new, (TurnActive, Retiring)):
-        if current.execution is not new.execution:
-            raise IllegalTransition("An active execution cannot change identity.")
+    if (
+        isinstance(current, TurnActive)
+        and isinstance(new, (TurnActive, Retiring))
+        and current.execution is not new.execution
+    ):
+        raise IllegalTransition("An active execution cannot change identity.")
     return new
 
 

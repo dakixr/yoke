@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import override
 
-from fastapi import FastAPI
-from fastapi import Request
+from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse
 from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
-
 
 WEB_ROOT = Path(__file__).resolve().parent.parent / "web"
 ASSET_ROOT = WEB_ROOT / "assets"
@@ -20,6 +19,7 @@ INDEX_PATH = WEB_ROOT / "index.html"
 class NoStoreStaticFiles(StaticFiles):
     """Static file server tuned for a refresh-driven local development loop."""
 
+    @override
     async def get_response(self, path: str, scope: Scope) -> Response:
         response = await super().get_response(path, scope)
         response.headers["Cache-Control"] = "no-store"

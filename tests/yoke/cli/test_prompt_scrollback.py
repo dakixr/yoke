@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-import io
 import importlib
+import io
 from threading import Thread, get_ident
+from typing import override
+
+from prompt_toolkit.data_structures import Size
 
 from yoke.cli.interactive.prompt import scrollback as scrollback_module
 from yoke.cli.interactive.prompt.scrollback import BatchedScrollback
@@ -18,14 +21,15 @@ class _ThreadRecordingStream(io.StringIO):
         super().__init__()
         self.writer_threads: list[int] = []
 
+    @override
     def write(self, text: str) -> int:
         self.writer_threads.append(get_ident())
         return super().write(text)
 
 
 class _Output:
-    def get_size(self):
-        return type("Size", (), {"columns": 100})()
+    def get_size(self) -> Size:
+        return Size(rows=24, columns=100)
 
 
 class _App:

@@ -252,11 +252,11 @@ def _model_group_for_vision(model: str | None) -> str:
         return "gpt5"
     if normalized.startswith("gpt-4o-mini"):
         return "gpt4o_mini"
-    if normalized.startswith("o1") or normalized.startswith("o3"):
+    if normalized.startswith(("o1", "o3")):
         return "o1_o3"
     if "computer" in normalized:
         return "computer_use"
-    if normalized.startswith("gpt-4.1") or normalized.startswith("gpt-4o"):
+    if normalized.startswith(("gpt-4.1", "gpt-4o")):
         return "gpt4o_4_1_4_5"
     return DEFAULT_OPENAI_MODEL_GROUP
 
@@ -284,7 +284,7 @@ def _read_local_image_dimensions(path: str) -> tuple[int, int] | None:
     try:
         with Image.open(image_path) as image:
             return image.size
-    except Exception:
+    except Exception:  # noqa: BLE001 - an unparseable memory message is treated as absent
         return None
 
 
@@ -299,5 +299,5 @@ def _read_data_url_image_dimensions(url: str) -> tuple[int, int] | None:
         data = base64.b64decode(payload)
         with Image.open(io.BytesIO(data)) as image:
             return image.size
-    except Exception:
+    except Exception:  # noqa: BLE001 - an unparseable memory message is treated as absent
         return None

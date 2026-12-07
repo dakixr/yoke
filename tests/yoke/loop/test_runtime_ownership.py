@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import threading
+from typing import cast, override
 
 from yoke.agent.loop import RuntimeAgent
 from yoke.agent.loop.in_process_tool import execute_in_process_tool
 from yoke.agent.models import Message
 from yoke.agent.tools import LocalTool
+from yoke.agent.tools.base import Closeable
+from yoke.ai.providers.base import ProviderDefaults
 
 
 class Resource:
@@ -28,10 +31,12 @@ class ResourceTool(LocalTool):
     description = "Hold a shared resource."
     execute_in_process = True
 
-    def owned_resources(self) -> tuple[object, ...]:
+    @override
+    def owned_resources(self) -> tuple[Closeable, ...]:
         """Share the explicitly supplied resource."""
-        return (self._context["resource"],)
+        return (cast(Closeable, self._context["resource"]),)
 
+    @override
     def execute(self) -> dict[str, object]:
         """Return immediately unless the test supplies a release event."""
         release = self._context.get("release")
@@ -40,7 +45,7 @@ class ResourceTool(LocalTool):
         return {"ok": True}
 
 
-class Provider:
+class Provider(ProviderDefaults):
     """A provider that never needs transport resources."""
 
     def complete(

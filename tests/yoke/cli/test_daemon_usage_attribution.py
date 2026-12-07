@@ -12,7 +12,8 @@ from yoke.cli.backend.startup import run_daemon_cli
 from yoke.cli.config import CLIArgs
 
 from .support import CaptureStream
-from .terminal_daemon_support import TerminalDaemon, terminal as terminal
+from .terminal_daemon_support import TerminalDaemon
+from .terminal_daemon_support import terminal as terminal
 
 
 @pytest.mark.parametrize("kind", ["cli", "web", "acp"])

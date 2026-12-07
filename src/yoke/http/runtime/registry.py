@@ -13,6 +13,7 @@ from yoke.http.errors import ApiError, session_not_found
 from yoke.http.models.session import ActiveRuntimeInfo
 from yoke.http.reads.cache import SessionReadCache
 from yoke.http.reads.message_index import SessionMessageIndex
+from yoke.http.runtime.collaborators import RuntimeServices
 from yoke.http.runtime.factory import (
     SessionAgentFactory,
     generate_http_session_title,
@@ -76,6 +77,18 @@ class SessionRuntimeRegistry:
             max_workers=4,
             thread_name_prefix="yoke-http-storage",
         )
+        self._services = RuntimeServices(
+            store=self.store,
+            pending_inputs=self.pending_inputs,
+            events=self.events,
+            agent_factory=self.agent_factory,
+            read_cache=self.read_cache,
+            message_index=self.message_index,
+            indexed_runtime_seed=self.indexed_runtime_seed,
+            executor=self.executor,
+            storage_executor=self.storage_executor,
+            active_slots=self.active_slots,
+        )
         self._lock = Lock()
         self._runtimes: dict[str, SessionRuntime] = {}
         self._workspace_tasks: set[asyncio.Task[SessionRecord]] = set()
@@ -90,19 +103,7 @@ class SessionRuntimeRegistry:
             if runtime is None:
                 from yoke.http.runtime.runtime import SessionRuntime
 
-                runtime = SessionRuntime(
-                    session_id,
-                    store=self.store,
-                    pending_inputs=self.pending_inputs,
-                    events=self.events,
-                    agent_factory=self.agent_factory,
-                    read_cache=self.read_cache,
-                    message_index=self.message_index,
-                    indexed_runtime_seed=self.indexed_runtime_seed,
-                    executor=self.executor,
-                    storage_executor=self.storage_executor,
-                    active_slots=self.active_slots,
-                )
+                runtime = SessionRuntime(session_id, self._services)
                 self._runtimes[session_id] = runtime
             return runtime
 

@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 import re
+from collections.abc import Sequence
 
 from yoke.agent.skills.activation import activate_skills
 from yoke.agent.skills.models import ActiveSkill
 from yoke.agent.skills.registry import SkillRegistry
-
 
 _MENTION_CHARS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-:"

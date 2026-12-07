@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from typing import override
 
 import httpx
 import pytest
@@ -11,10 +12,11 @@ from acp import RequestError
 from acp import schema as s
 from acp.agent.router import build_agent_router
 
-from yoke.acp.bridge import YokeAcpAgent
-from yoke.acp.native import NativeClient
 from tests.yoke.acp.test_prompting import resource
 from tests.yoke.http.test_attachment_continuation import RecordingProvider, app_for, png
+from yoke.acp.bridge import YokeAcpAgent
+from yoke.acp.native import NativeClient
+from yoke.acp.state import ModelCatalog
 
 
 class ReceiptNative(NativeClient):
@@ -22,12 +24,14 @@ class ReceiptNative(NativeClient):
         super().__init__(url, token)
         self.interrupted = asyncio.Event()
 
+    @override
     async def cancel_input(self, session_id, input_id):
         result = await super().cancel_input(session_id, input_id)
         if result["phase"] != "removed":
             self.interrupted.set()
         return result
 
+    @override
     async def events(self, queue, ready):
         # Exercise the durable receipt/wait path without an infinite SSE response
         # buffered by ASGITransport. SSE translation is covered in test_bridge.
@@ -39,6 +43,21 @@ class Connection:
     def __init__(self) -> None:
         self.updates: list[dict] = []
 
+    async def request_permission(
+        self,
+        session_id: str,
+        tool_call: dict[str, object],
+        options: list[s.PermissionOption],
+    ) -> s.RequestPermissionResponse:
+        return s.RequestPermissionResponse.model_validate(
+            {"outcome": {"outcome": "cancelled"}}
+        )
+
+    async def create_elicitation(
+        self, message: str, mode: s.ElicitationFormSessionMode
+    ) -> s.CreateElicitationResponse:
+        return s.CancelElicitationResponse(action="cancel")
+
     async def session_update(self, session_id, update):
         s.SessionNotification.model_validate(
             {"sessionId": session_id, "update": update}
@@ -49,7 +68,7 @@ class Connection:
 def test_acp_uploads_continues_and_loads_real_native_history(
     tmp_path, monkeypatch
 ) -> None:
-    async def catalog(*_args):
+    async def catalog(*_args: object) -> tuple[ModelCatalog, str]:
         return {
             "fixture:model": {
                 "id": "fixture:model",
@@ -83,7 +102,7 @@ def test_acp_uploads_continues_and_loads_real_native_history(
                 assert initialized["agentCapabilities"]["promptCapabilities"][
                     "embeddedContext"
                 ]
-                data = await native.data(
+                data = await native.record(
                     "POST",
                     "session",
                     json={

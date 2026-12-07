@@ -7,15 +7,15 @@ Execution leases in daemon memory exclude relocation during owned work.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
-from dataclasses import dataclass
 import errno
 import os
-from pathlib import Path
 import stat
-from typing import TYPE_CHECKING, Literal
+from collections.abc import Generator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
 from threading import Lock
+from typing import TYPE_CHECKING, Literal
 
 from yoke.session.repository.models import SessionRecord
 from yoke.session.repository.paths import validate_session_id
@@ -217,7 +217,7 @@ class WorkspaceLeases:
     @contextmanager
     def acquire(
         self, database: Path, session_id: str, *, exclusive: bool
-    ) -> Iterator[None]:
+    ) -> Generator[None]:
         key = (database.resolve(), session_id)
         with self._lock:
             readers, writer = self._owners.get(key, (0, False))
@@ -241,7 +241,7 @@ _workspace_leases = WorkspaceLeases()
 @contextmanager
 def workspace_lease(
     store: SessionStore, session_id: str, *, exclusive: bool = False
-) -> Iterator[None]:
+) -> Generator[None]:
     """Retain a daemon binding through persistence and physical resource cleanup."""
     validate_session_id(session_id)
     with _workspace_leases.acquire(

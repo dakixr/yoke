@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from queue import Empty, Queue
+import contextlib
 from copy import copy
+from queue import Empty, Queue
 from threading import Event, Thread
+from typing import TYPE_CHECKING
 
-from yoke.cli.backend.daemon import DaemonSessionBackend
-from yoke.cli.interactive.turn_stream import render_turn_events
-from yoke.cli.interactive.session_observer import SessionObserver
 from yoke.agent.models import Message
+from yoke.cli.backend.daemon import DaemonActiveSession, DaemonSessionBackend
 from yoke.cli.image_input import build_user_message
 from yoke.cli.interactive.command_host import CommandCallbacks
 from yoke.cli.interactive.commands import handle_slash_command
@@ -20,11 +20,13 @@ from yoke.cli.interactive.common import (
     TurnFailure,
     TurnStopped,
     TurnSuccess,
-    session_resume_notice,
     session_busy,
+    session_resume_notice,
 )
 from yoke.cli.interactive.events import WakeQueue, start_basic_input_reader
 from yoke.cli.interactive.seeding import seed_session
+from yoke.cli.interactive.session_observer import SessionObserver
+from yoke.cli.interactive.turn_stream import render_turn_events
 from yoke.cli.render import (
     InteractiveRenderer,
     OutputStream,
@@ -34,7 +36,11 @@ from yoke.cli.render import (
     print_scrollback_notice,
     print_user_prompt,
 )
-from yoke.cli.backend.daemon import DaemonActiveSession
+
+if TYPE_CHECKING:
+    from rich.console import Console
+
+    from yoke.cli.backend.session_view import SessionView
 
 
 def run_basic_interactive_cli(
@@ -63,9 +69,12 @@ def run_basic_interactive_cli(
     if stdout_console.is_terminal:
         renderer.print_intro()
 
-    def update_view(view) -> None:
+    def update_view(view: SessionView) -> None:
         state.view = view
         state.wakeup.set()
+
+    def update_messages(messages: list[Message]) -> None:
+        state.messages = messages
 
     unsubscribe_view = agent.view_store.subscribe(update_view)
     with SessionObserver(
@@ -74,7 +83,7 @@ def run_basic_interactive_cli(
         user=lambda text: print_user_prompt(stdout_console, text),
         output=renderer.print_agent_output,
         notice=lambda text: print_scrollback_notice(stdout_console, text),
-        messages=lambda messages: setattr(state, "messages", messages),
+        messages=update_messages,
     ):
         _seed_basic_session_if_needed(
             state=state,
@@ -95,17 +104,8 @@ def run_basic_interactive_cli(
             except Empty:
                 outcome = None
             if outcome is not None:
-                _handle_basic_outcome(
-                    outcome,
-                    state=state,
-                    active_session=active_session,
-                    agent=agent,
-                    console=stdout_console,
-                    stderr=stderr,
-                    renderer=renderer,
-                    result_queue=result_queue,
-                )
-            try:
+                _handle_basic_outcome(outcome, state=state, console=stdout_console)
+            with contextlib.suppress(Empty):
                 active_session = _drain_basic_input_queue(
                     state=state,
                     input_queue=input_queue,
@@ -116,8 +116,6 @@ def run_basic_interactive_cli(
                     renderer=renderer,
                     result_queue=result_queue,
                 )
-            except Empty:
-                pass
             if (
                 state.shutdown_requested
                 and not session_busy(state)
@@ -132,7 +130,7 @@ def run_basic_interactive_cli(
 
 
 def _request_basic_exit(
-    state: BasicCliState, console, active_session: DaemonActiveSession
+    state: BasicCliState, console: Console, active_session: DaemonActiveSession
 ) -> None:
     state.shutdown_requested = True
     if state.active_stop_request is not None:
@@ -172,6 +170,9 @@ def _start_basic_turn(
     result_queue: Queue[TurnSuccess | TurnFailure | TurnStopped],
     user_message: Message | None = None,
 ) -> Thread:
+    # ``active_session`` and ``stderr`` stay in the keyword signature that
+    # contract tests call; rendering goes through ``renderer`` instead.
+    del active_session, stderr
     stop_event = Event()
     state.active_stop_request = stop_event
     backend = agent
@@ -199,7 +200,7 @@ def _drain_basic_input_queue(
     input_queue: Queue[str | None | InputInterrupted],
     active_session: DaemonActiveSession,
     agent: DaemonSessionBackend,
-    console,
+    console: Console,
     stderr: OutputStream,
     renderer: InteractiveRenderer,
     result_queue: Queue[TurnSuccess | TurnFailure | TurnStopped],
@@ -260,12 +261,7 @@ def _handle_basic_outcome(
     outcome: TurnSuccess | TurnFailure | TurnStopped,
     *,
     state: BasicCliState,
-    active_session: DaemonActiveSession,
-    agent: DaemonSessionBackend,
-    console,
-    stderr: OutputStream,
-    renderer: InteractiveRenderer,
-    result_queue: Queue[TurnSuccess | TurnFailure | TurnStopped],
+    console: Console,
 ) -> None:
     state.pending_results -= 1
     state.worker = None
@@ -302,7 +298,7 @@ def _seed_basic_session_if_needed(
     replay_session: bool,
     replay_messages: list[Message] | None,
     replay_notice: str | None,
-    console,
+    console: Console,
     active_session: DaemonActiveSession,
     agent: DaemonSessionBackend,
     stderr: OutputStream,

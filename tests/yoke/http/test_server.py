@@ -1,26 +1,152 @@
 from __future__ import annotations
 
-# ruff: noqa: D100,D103,S101
-
-from pathlib import Path
-import socket
-from types import SimpleNamespace
 import asyncio
-from urllib.parse import parse_qs
-from urllib.parse import urlparse
+import socket
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from fastapi import FastAPI, Request
-
-from yoke.http.routes.event import stream_events
-
-from yoke.http.server import is_loopback_host
-from yoke.http.server import run_server
-from yoke.http.services.event_broker import GlobalEventBroker
-from yoke.http.services.event_broker import live_event
-from yoke.http.app import HttpAppSettings
-from yoke.http.app import create_app
 from fastapi.testclient import TestClient
+
+from yoke.agent.tools.context import resolve_model_identity
+from yoke.ai.providers.base import provider_identity
+from yoke.daemon.app_state import DaemonAppState, install_daemon_state
+from yoke.http.app import HttpAppSettings, create_app
+from yoke.http.models.session import SessionCreateRequest
+from yoke.http.routes.event import stream_events
+from yoke.http.runtime.factory import build_http_session_agent
+from yoke.http.runtime.ownership import close_owned_agent
+from yoke.http.server import is_loopback_host, run_server
+from yoke.http.services.event_broker import GlobalEventBroker, live_event
+from yoke.http.services.privacy import SessionPrivacy
+from yoke.http.services.session_startup import SessionStartup
+from yoke.session import SessionStore
+
+
+def test_cli_startup_preserves_unnamed_plugin_registration(tmp_path: Path) -> None:
+    directory = Path.home() / ".yoke" / "providers"
+    directory.mkdir(parents=True)
+    (directory / "acme.py").write_text(
+        """
+from types import SimpleNamespace
+from yoke.agent.models import Message
+
+class Backend:
+    def __init__(self, number):
+        self.number = number
+        self.closed = False
+
+    def complete(self, messages, tools):
+        if self.closed:
+            raise RuntimeError(f"backend {self.number} is closed")
+        return Message.assistant(f"served by backend {self.number}")
+
+class Acme:
+    config = SimpleNamespace(model="demo", provider_name="acme-tools")
+
+    def __init__(self):
+        self.backend = Backend(0)
+
+    @property
+    def complete(self):
+        return self.backend.complete
+
+    def start_turn(self):
+        self.backend.closed = True
+        self.backend = Backend(self.backend.number + 1)
+
+    def close(self):
+        self.backend.closed = True
+
+def register_provider(context):
+    return Acme()
+""",
+        encoding="utf-8",
+    )
+    store = SessionStore(tmp_path / "sessions", migrate=True)
+    store.save("plugin-session", [], root=tmp_path)
+    request = SessionCreateRequest.model_validate(
+        {
+            "location": {"directory": str(tmp_path)},
+            "selection": {"provider": "acme", "model": "demo"},
+            "startup": True,
+        }
+    )
+    SessionStartup(store, SessionPrivacy()).initialize("plugin-session", request)
+
+    record = store.load("plugin-session")
+    assert (record.provider_name, record.model_id) == ("acme", "demo")
+    agent = build_http_session_agent(record)
+    try:
+        assert provider_identity(agent.provider).name == "unknown"
+        assert resolve_model_identity(agent.provider).provider_name == "acme-tools"
+        assert agent.run("hello").output == "served by backend 1"
+        assert agent.run("hello again").output == "served by backend 2"
+    finally:
+        close_owned_agent(agent, description="plugin startup regression test")
+
+
+@pytest.mark.parametrize("configured_model", ["chosen-model", None])
+def test_cli_startup_accepts_catalog_free_base_provider(
+    tmp_path: Path, configured_model: str | None
+) -> None:
+    directory = Path.home() / ".yoke" / "providers"
+    directory.mkdir(parents=True)
+    (directory / "custom.py").write_text(
+        f"""
+from pydantic import BaseModel
+from yoke.agent.models import Message
+from yoke.ai.providers.base import BaseProvider
+
+class Config(BaseModel):
+    model: str | None = None
+
+class Custom(BaseProvider):
+    provider_name = "custom"
+    _owns_client = False
+
+    def __init__(self, config):
+        self.config = config
+
+    def _complete_impl(self, messages, tools, *, cancel_requested):
+        return Message.assistant(self.config.model or "server default")
+
+    def fork_for_turn(self):
+        return Custom(self.config.model_copy())
+
+def register_provider(context):
+    return Custom(Config(model={configured_model!r}))
+""",
+        encoding="utf-8",
+    )
+    selected_model = configured_model or "default"
+    store = SessionStore(tmp_path / "sessions", migrate=True)
+    store.save(
+        "plugin-session",
+        [],
+        root=tmp_path,
+        provider_name="custom",
+        model_id=selected_model,
+    )
+    request = SessionCreateRequest.model_validate(
+        {
+            "location": {"directory": str(tmp_path)},
+            "selection": {"provider": "custom", "model": selected_model},
+            "startup": True,
+        }
+    )
+    SessionStartup(store, SessionPrivacy()).initialize("plugin-session", request)
+    record = store.load("plugin-session")
+    assert (record.provider_name, record.model_id) == ("custom", selected_model)
+    agent = build_http_session_agent(record)
+    try:
+        identity = provider_identity(agent.provider)
+        assert (identity.name, identity.model) == ("custom", configured_model)
+        assert agent.run("hello").output == (configured_model or "server default")
+    finally:
+        close_owned_agent(agent, description="catalog-free plugin startup test")
 
 
 def test_loopback_detection_rejects_wildcard_and_remote_hosts() -> None:
@@ -247,6 +373,7 @@ def test_slow_consumer_stream_closes_after_resync_with_single_slot_queue() -> No
         app = FastAPI()
         app.state.event_broker = broker
         app.state.server_instance_id = "test-server"
+        install_daemon_state(app, DaemonAppState())
         response = await stream_events(Request({"type": "http", "app": app}))
         body = aiter(response.body_iterator)
         connected = await anext(body)

@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Annotated
-from typing import cast
+from typing import Annotated, cast
 
 import typer
 from rich.table import Table
@@ -13,8 +12,7 @@ from rich.table import Table
 from yoke.agent.skills import load_skill_registry
 from yoke.cli.config import default_cli_skill_dirs
 from yoke.cli.path_display import format_root_label
-from yoke.cli.render import OutputStream
-from yoke.cli.render import build_console
+from yoke.cli.render import OutputStream, build_console
 
 CWD_PATH = Path.cwd()
 skills_app = typer.Typer(

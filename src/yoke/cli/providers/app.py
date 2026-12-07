@@ -10,16 +10,19 @@ from typing import cast
 import typer
 from rich.table import Table
 
-from yoke.ai.providers.credentials import provider_credentials_path
-from yoke.ai.providers.credentials import provider_environment
-from yoke.ai.providers.credentials import save_provider_credential
-from yoke.ai.providers.plugins import LoadedProviderPlugin
-from yoke.ai.providers.plugins import discover_global_provider_plugins
-from yoke.ai.providers.plugins import load_global_provider_plugins
+from yoke.ai.providers.credentials import (
+    provider_credentials_path,
+    provider_environment,
+    save_provider_credential,
+)
+from yoke.ai.providers.plugins import (
+    LoadedProviderPlugin,
+    discover_global_provider_plugins,
+    load_global_provider_plugins,
+)
 from yoke.cli.config.providers import BUILTIN_PROVIDER_NAMES
 from yoke.cli.path_display import format_root_label
-from yoke.cli.render import OutputStream
-from yoke.cli.render import build_console
+from yoke.cli.render import OutputStream, build_console
 
 providers_app = typer.Typer(help="Manage dynamically loaded providers.")
 
@@ -127,9 +130,11 @@ def providers_login(
 
 def _login_codex() -> None:
     """Run Codex OAuth and persist the resulting fallback credentials."""
-    from yoke.ai.providers.codex.subscription import AuthStorage
-    from yoke.ai.providers.codex.subscription import OAUTH_PROVIDER_ID
-    from yoke.ai.providers.codex.subscription import login_openai_codex
+    from yoke.ai.providers.codex.subscription import (
+        OAUTH_PROVIDER_ID,
+        AuthStorage,
+        login_openai_codex,
+    )
 
     auth_path = Path.home() / ".codex" / "auth.json"
     try:

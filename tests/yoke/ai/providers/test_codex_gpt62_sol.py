@@ -1,5 +1,3 @@
-# ruff: noqa: D100,D103,S101
-
 from pathlib import Path
 from typing import cast
 

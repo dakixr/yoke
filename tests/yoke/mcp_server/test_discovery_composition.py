@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 import threading
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -15,8 +17,7 @@ from yoke.mcp.manager import McpManager
 from yoke.mcp_server.execution.gateway import inspect
 from yoke.mcp_server.execution.models import Inspect
 
-
-SCHEMA = {
+SCHEMA: dict[str, object] = {
     "type": "object",
     "$defs": {"value": {"type": "string"}},
     "properties": {"value": {"$ref": "#/$defs/value"}},
@@ -33,13 +34,19 @@ class CatalogClient:
             McpToolInfo(f"tool_{i:03}", "description", SCHEMA) for i in range(105)
         )
 
-    def list_tools(self, *, force=False):
+    def list_tools(self, *, force: bool = False) -> tuple[McpToolInfo, ...]:
         return self.tools
 
-    def call_tool(self, name, arguments, *, cancel_requested=None):
+    def call_tool(
+        self,
+        name: str,
+        arguments: object,
+        *,
+        cancel_requested: Callable[[], bool] | None = None,
+    ) -> dict[str, object]:
         return {"content": [{"type": "text", "text": "result"}]}
 
-    def close(self):
+    def close(self) -> None:
         pass
 
 
@@ -48,10 +55,10 @@ def test_complete_schema_pagination_and_stale_cursor(tmp_path: Path) -> None:
     manager = McpManager(McpConfig((config,)), root=tmp_path)
     client = CatalogClient()
     manager._clients["fake"] = client
-    first = inspect(manager, Inspect(include_schemas=True, limit=100))
+    first: dict[str, Any] = inspect(manager, Inspect(include_schemas=True, limit=100))
     assert len(first["servers"][0]["tools"]) == 100
     assert first["servers"][0]["tools"][0]["input_schema"] == SCHEMA
-    second = inspect(
+    second: dict[str, Any] = inspect(
         manager, Inspect(include_schemas=True, limit=100, cursor=first["next_cursor"])
     )
     assert len(second["servers"][0]["tools"]) == 5

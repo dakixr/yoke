@@ -1,36 +1,34 @@
 from __future__ import annotations
 
-# ruff: noqa: D100, D103, S101
-
-import threading
-
-from tests.yoke.cli.terminal_daemon_support import terminal as terminal
-from tests.yoke.daemon.support import eventually
-from yoke.cli.backend.headless import run_headless_prompt
-from io import StringIO
-from yoke.agent.models import ConversationEntry
-from yoke.agent.tools import AttachImageTool
-from yoke.agent.tools.command_process import (
-    CommandProcessManager,
-)
-from yoke.agent.tools.web import WebResearchTool
-
+import contextlib
 import json
+import threading
+from io import StringIO
 from pathlib import Path
+from typing import cast, override
 
 import pytest
 
+from tests.yoke.cli.terminal_daemon_support import terminal as terminal
+from tests.yoke.daemon.support import eventually
 from yoke.agent.context import ContextManager
 from yoke.agent.loop import RuntimeAgent
 from yoke.agent.models import (
+    ConversationEntry,
     Message,
     MessageLocalImageContentPart,
     MessageTextContentPart,
     ToolCall,
     ToolFunction,
 )
-from yoke.agent.tools import COMMAND_TOOL_NAME, LocalTool, ReadTool
-from yoke.ai.providers.base import Provider, ProviderError
+from yoke.agent.tools import COMMAND_TOOL_NAME, AttachImageTool, LocalTool, ReadTool
+from yoke.agent.tools.base import Closeable
+from yoke.agent.tools.command_process import (
+    CommandProcessManager,
+)
+from yoke.agent.tools.web import WebResearchTool
+from yoke.ai.providers.base import Provider, ProviderDefaults, ProviderError
+from yoke.cli.backend.headless import run_headless_prompt
 
 from .support import FakeProvider, HistoryProvider, tools
 
@@ -55,7 +53,7 @@ def test_codex_hosted_web_research_calls_run_in_parallel(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class ResearchProvider(Provider):
+    class ResearchProvider(ProviderDefaults):
         provider_name = "codex"
         supports_image_inputs = False
         max_images_per_message = None
@@ -121,10 +119,8 @@ def test_codex_hosted_web_research_calls_run_in_parallel(
             active += 1
             max_active = max(max_active, active)
         try:
-            try:
+            with contextlib.suppress(threading.BrokenBarrierError):
                 barrier.wait(timeout=0.5)
-            except threading.BrokenBarrierError:
-                pass
             return {"ok": True, "answer": question, "sources": [], "notes": []}
         finally:
             with lock:
@@ -160,7 +156,7 @@ def test_tool_injected_image_keeps_provider_role_without_becoming_user_history(
         b"\x00\x05\x00\x01\xff\x89\x99=\x1d\x00\x00\x00\x00IEND\xaeB`\x82"
     )
 
-    class AttachProvider(Provider):
+    class AttachProvider(ProviderDefaults):
         supports_image_inputs = True
         max_images_per_message = 50
 
@@ -242,7 +238,7 @@ def test_parallel_attach_images_close_tool_batch_before_injected_context(
     first.write_bytes(image_bytes)
     second.write_bytes(image_bytes)
 
-    class ParallelAttachProvider(Provider):
+    class ParallelAttachProvider(ProviderDefaults):
         supports_image_inputs = True
         max_images_per_message = 50
 
@@ -390,11 +386,13 @@ def test_runtime_releases_process_manager_when_tool_cleanup_fails(
         name = "resource"
         description = "Own a test resource."
 
+        @override
         def execute(self) -> dict[str, object]:
             return {}
 
-        def owned_resources(self) -> tuple[object, ...]:
-            return (self._context["resource"],)
+        @override
+        def owned_resources(self) -> tuple[Closeable, ...]:
+            return (cast(Closeable, self._context["resource"]),)
 
     agent = RuntimeAgent(
         provider=FakeProvider(),
@@ -428,7 +426,7 @@ def test_runtime_constructor_failure_releases_process_manager(
 def test_agent_loop_attaches_partial_messages_to_provider_error(
     tmp_path: Path,
 ) -> None:
-    class FailingAfterToolProvider(Provider):
+    class FailingAfterToolProvider(ProviderDefaults):
         def __init__(self) -> None:
             self.calls = 0
 
@@ -502,7 +500,7 @@ def test_agent_loop_can_continue_existing_history(tmp_path: Path) -> None:
 def test_loaded_entries_keep_new_user_prompt_visible_to_provider(
     tmp_path: Path,
 ) -> None:
-    class RecordingProvider(Provider):
+    class RecordingProvider(ProviderDefaults):
         def complete(self, messages, tools):
             del tools
             assert [message.role for message in messages] == [
@@ -544,7 +542,7 @@ def test_loaded_entries_keep_new_user_prompt_visible_to_provider(
 
 
 def test_loaded_entries_preserve_sibling_branches(tmp_path: Path) -> None:
-    class DoneProvider(Provider):
+    class DoneProvider(ProviderDefaults):
         def complete(self, messages, tools):
             del messages, tools
             return Message.assistant("done")

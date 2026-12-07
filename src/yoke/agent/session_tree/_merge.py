@@ -6,8 +6,7 @@ import secrets
 
 from yoke.agent.models import ConversationEntry
 
-from ._topology import active_path
-from ._topology import copy_and_validate
+from ._topology import active_path, copy_and_validate
 
 _PROVIDER_RESULT_PROJECTION_METADATA_KEY = "provider_result_projection"
 

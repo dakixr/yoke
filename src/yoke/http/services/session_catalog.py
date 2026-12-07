@@ -5,9 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
-from yoke.session.origins import infer_origin
 
-from yoke.session.repository.models import SessionIndexEntry
 from yoke.http.errors import ApiError, session_not_found
 from yoke.http.models.common import CursorInfo, LocationInfo
 from yoke.http.models.session import (
@@ -20,15 +18,17 @@ from yoke.http.models.session import (
     SessionTreeSummary,
 )
 from yoke.http.reads.cursor import decode_cursor, encode_cursor, query_fingerprint
-from yoke.http.services.event_broker import EventService
 from yoke.http.reads.model import SessionReadModel
+from yoke.http.services.event_broker import EventService
 from yoke.session import SessionRecord, SessionStore, new_unique_session_id
+from yoke.session.origins import infer_origin
 from yoke.session.queue import (
     PersistedPromptQueue,
     load_prompt_queue_snapshot,
     load_prompt_queue_snapshots,
     prompt_queue_transaction,
 )
+from yoke.session.repository.models import SessionIndexEntry
 from yoke.session.workspace import (
     WorkspaceUnavailable,
     inspect_workspace,
@@ -117,12 +117,10 @@ class SessionCatalog:
         )
 
     def get_session(self, session_id: str) -> SessionInfo:
-        if not self.store.exists(session_id):
-            raise session_not_found()
         entry = self.store.index_entry(session_id)
-        if entry is not None:
-            return self.session_info(entry)
-        return self.session_info(self.read_model.record(session_id))
+        if entry is None:
+            raise session_not_found()
+        return self.session_info(entry)
 
     def create_session(self, request: SessionCreateRequest) -> SessionInfo:
         session_id = request.id or new_unique_session_id(self.store.exists)

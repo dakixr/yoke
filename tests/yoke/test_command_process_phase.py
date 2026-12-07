@@ -10,6 +10,7 @@ from typing import cast
 
 import pytest
 
+from yoke.agent.tools.command_process.manager import CommandProcessManager
 from yoke.agent.tools.command_process.phase import (
     IllegalProcessTransition,
     ProcessEvent,
@@ -17,10 +18,8 @@ from yoke.agent.tools.command_process.phase import (
     next_process_phase,
     process_status,
 )
-from yoke.agent.tools.command_process.process import _ManagedCommandProcess
-from yoke.agent.tools.command_process.manager import CommandProcessManager
+from yoke.agent.tools.command_process.process import ManagedCommandProcess
 from yoke.agent_runs.records import Owner
-
 
 LEGAL = {
     (ProcessPhase.STARTING, ProcessEvent.START): ProcessPhase.RUNNING,
@@ -76,8 +75,8 @@ class FakeProcess:
         return 0
 
 
-def make_process() -> _ManagedCommandProcess:
-    return _ManagedCommandProcess(
+def make_process() -> ManagedCommandProcess:
+    return ManagedCommandProcess(
         session_id=1_400,
         command="TEST-OWNED phase",
         cwd=Path.cwd(),
@@ -141,7 +140,7 @@ def test_failed_local_cleanup_can_be_retried_from_a_defined_phase(monkeypatch) -
         "yoke.agent.tools.command_process.process.terminate_owned_process_tree",
         lambda *_args: None,
     )
-    managed = _ManagedCommandProcess(
+    managed = ManagedCommandProcess(
         session_id=1_401,
         command="TEST-OWNED local cleanup",
         cwd=Path.cwd(),
@@ -174,7 +173,7 @@ def test_failed_cleanup_keeps_agent_run_authority_open_until_retry() -> None:
 
     managed = FakeManagedProcess()
     manager = CommandProcessManager()
-    manager._processes = cast(dict[int, _ManagedCommandProcess], {1_002: managed})
+    manager._processes = cast(dict[int, ManagedCommandProcess], {1_002: managed})
 
     with pytest.raises(RuntimeError, match="injected cleanup failure"):
         manager.close()
@@ -198,7 +197,7 @@ class RunningProcess:
 
 
 def test_reading_phase_and_snapshots_never_changes_lifecycle_state(caplog) -> None:
-    managed = _ManagedCommandProcess(
+    managed = ManagedCommandProcess(
         session_id=1_402,
         command="TEST-OWNED read-only phase",
         cwd=Path.cwd(),

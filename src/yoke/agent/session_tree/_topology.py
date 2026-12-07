@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 import secrets
+from collections.abc import Sequence
 
-from yoke.agent.models import ConversationEntry
-from yoke.agent.models import Message
+from yoke.agent.models import ConversationEntry, MemorySnapshot, Message
 
-from .errors import DuplicateEntryError
-from .errors import ForwardParentError
-from .errors import InvalidCurrentError
-from .errors import MissingParentError
-from .errors import ParentCycleError
+from ._entries import new_entry
+from .errors import (
+    DuplicateEntryError,
+    ForwardParentError,
+    InvalidCurrentError,
+    MissingParentError,
+    ParentCycleError,
+)
 
 
 def copy_and_validate(
@@ -32,16 +34,25 @@ def copy_and_validate(
             entry.parent_id = previous
         copied.append(entry)
         previous = entry.id
+    return copied, validate_topology(copied, leaf_id)
+
+
+def validate_topology(
+    entries: Sequence[ConversationEntry], leaf_id: str | None
+) -> str | None:
+    """Validate a complete entry tree in place; return the resolved leaf."""
     by_id: dict[str, ConversationEntry] = {}
-    for entry in copied:
+    for entry in entries:
+        if not isinstance(entry, ConversationEntry):
+            raise TypeError("Session tree entries must be ConversationEntry values.")
         if not entry.id or entry.id in by_id:
             token = entry.id[:8] if entry.id else "<empty>"
             raise DuplicateEntryError(
                 f"Session tree contains duplicate entry id {token!r}."
             )
         by_id[entry.id] = entry
-    positions = {entry.id: index for index, entry in enumerate(copied)}
-    for index, entry in enumerate(copied):
+    positions = {entry.id: index for index, entry in enumerate(entries)}
+    for index, entry in enumerate(entries):
         if entry.parent_id is not None and entry.parent_id not in by_id:
             raise MissingParentError(
                 f"Entry {entry.id[:8]!r} references a missing parent."
@@ -51,15 +62,15 @@ def copy_and_validate(
                 f"Entry {entry.id[:8]!r} references a parent that occurs "
                 "later in event order."
             )
-    _validate_cycles(copied, by_id)
-    if not copied:
+    _validate_cycles(entries, by_id)
+    if not entries:
         if leaf_id is not None:
             raise InvalidCurrentError("An empty session tree cannot have a leaf.")
-        return copied, None
-    resolved_leaf = leaf_id if leaf_id is not None else copied[-1].id
+        return None
+    resolved_leaf = leaf_id if leaf_id is not None else entries[-1].id
     if resolved_leaf not in by_id:
         raise InvalidCurrentError("The selected session-tree leaf is missing.")
-    return copied, resolved_leaf
+    return resolved_leaf
 
 
 def repair_legacy(
@@ -160,3 +171,34 @@ def active_path(
         current = entry.parent_id
     reverse_path.reverse()
     return reverse_path
+
+
+def strip_instruction_topology(
+    entries: Sequence[ConversationEntry],
+    fallback_snapshot: MemorySnapshot | None,
+) -> list[ConversationEntry]:
+    """Drop instruction entries, reparent their children, and seed a snapshot."""
+    instruction_parents = {
+        entry.id: entry.parent_id for entry in entries if entry.kind == "instruction"
+    }
+    runtime_entries: list[ConversationEntry] = []
+    for source in entries:
+        if source.kind == "instruction":
+            continue
+        entry = source.model_copy(deep=True)
+        while entry.parent_id in instruction_parents:
+            entry.parent_id = instruction_parents[entry.parent_id]
+        runtime_entries.append(entry)
+    if fallback_snapshot is not None and not any(
+        entry.kind == "memory_snapshot" for entry in runtime_entries
+    ):
+        snapshot = new_entry(
+            "memory_snapshot",
+            parent_id=None,
+            metadata=fallback_snapshot.model_dump(),
+        )
+        for entry in runtime_entries:
+            if entry.parent_id is None:
+                entry.parent_id = snapshot.id
+        runtime_entries.insert(0, snapshot)
+    return runtime_entries

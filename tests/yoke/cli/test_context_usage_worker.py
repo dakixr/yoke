@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import logging
-from threading import Event, Lock
 import time
+from threading import Event, Lock
 
 from yoke.cli.interactive.common import PromptCliState
 from yoke.cli.interactive.prompt.context_usage import ContextUsageWorker

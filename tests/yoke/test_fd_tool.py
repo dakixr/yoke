@@ -1,27 +1,24 @@
 from __future__ import annotations
 
-# ruff: noqa: D100, D101, D102, D103, D106, S101
-
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, cast, override
 
 import pytest
 from pydantic import ValidationError
 
 from yoke.agent.capabilities import create_builtin_capabilities
 from yoke.agent.models import Message
-from yoke.agent.tools import FdTool
-from yoke.agent.tools import ToolRegistrationContext
+from yoke.agent.tools import FdTool, ToolRegistrationContext
 from yoke.agent.tools.context import ModelIdentity
 from yoke.agent.tools.search_common import find_search_binary
-from yoke.ai.providers.base import Provider
+from yoke.ai.providers.base import ProviderDefaults
 
 requires_fd = pytest.mark.skipif(
     find_search_binary("fd") is None, reason="fd is not installed"
 )
 
 
-class ProviderStub(Provider):
+class ProviderStub(ProviderDefaults):
     provider_name = "test"
     max_images_per_message = None
     supports_image_inputs = False
@@ -30,6 +27,10 @@ class ProviderStub(Provider):
         model = "test-model"
 
     config = Config()
+
+    @override
+    def current_model_id(self) -> str | None:
+        return self.config.model
 
     def complete(
         self,
@@ -153,11 +154,11 @@ def test_fd_typed_command_uses_search_paths_and_limit(tmp_path: Path) -> None:
 
     command = tool._build_command("fd", tmp_path)
 
-    assert ["--type", "file"] == command[1:3]
+    assert command[1:3] == ["--type", "file"]
     assert "--print0" in command
-    assert ["--max-results", "20"] == command[
+    assert command[
         command.index("--max-results") : command.index("--max-results") + 2
-    ]
+    ] == ["--max-results", "20"]
     assert command.count("--search-path") == 2
     assert command[-2:] == ["--", "test"]
     assert "|" not in command
@@ -178,7 +179,6 @@ def test_fd_filter_sort_and_limit_shape_results(tmp_path: Path) -> None:
     result = tool._render_output(
         "z.py\x00notes.txt\x00a.py\x00b.py\x00",
         "",
-        ["fd"],
         0,
     )
 
@@ -208,7 +208,7 @@ def test_fd_details_are_structured_and_sort_by_path(tmp_path: Path) -> None:
         FdTool.bind(root=tmp_path).parse_arguments({"details": True, "sort": "path"}),
     )
 
-    result = tool._render_output("z.py\x00a.py\x00", "", ["fd"], 0)
+    result = tool._render_output("z.py\x00a.py\x00", "", 0)
 
     output = cast(list[dict[str, object]], result["output"])
     assert [item["path"] for item in output] == ["a.py", "z.py"]
@@ -219,7 +219,7 @@ def test_fd_details_are_structured_and_sort_by_path(tmp_path: Path) -> None:
 def test_fd_nul_parser_preserves_newlines_in_paths(tmp_path: Path) -> None:
     tool = cast(FdTool, FdTool.bind(root=tmp_path).parse_arguments({}))
 
-    result = tool._render_output("plain\x00line\nname\x00", "", ["fd"], 0)
+    result = tool._render_output("plain\x00line\nname\x00", "", 0)
 
     assert result["output"] == ["plain", "line\nname"]
 
@@ -230,20 +230,8 @@ def test_fd_bounds_failure_diagnostics(tmp_path: Path) -> None:
         FdTool.bind(root=tmp_path).parse_arguments({"max_output_chars": 20}),
     )
 
-    result = tool._render_output("", "x" * 200, ["fd"], 2)
+    result = tool._render_output("", "x" * 200, 2)
 
     assert result["ok"] is False
     assert len(cast(str, result["error"])) == 20
     assert result["truncated"] is True
-
-
-def test_fd_command_size_does_not_consume_result_budget(tmp_path: Path) -> None:
-    tool = cast(
-        FdTool,
-        FdTool.bind(root=tmp_path).parse_arguments({"max_output_chars": 80}),
-    )
-    command = ["fd", *["x" * 100 for _ in range(20)]]
-
-    result = tool._render_output("a.py\x00", "", command, 0)
-
-    assert result == {"ok": True, "output": ["a.py"], "exit_code": 0}

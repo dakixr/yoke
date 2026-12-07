@@ -1,26 +1,27 @@
 from __future__ import annotations
 
-# ruff: noqa: D100, D101, D102, D103, S101
-
 from pathlib import Path
 from types import SimpleNamespace
+from typing import override
 
 import pytest
 
-from yoke.agent.capabilities import create_builtin_capabilities
-from yoke.agent.capabilities import resolve_builtin_capability
-from yoke.agent.capabilities.base import CapabilityRegistration
 from yoke.agent.capabilities import builtins as builtins_module
+from yoke.agent.capabilities import (
+    create_builtin_capabilities,
+    resolve_builtin_capability,
+)
+from yoke.agent.capabilities.base import CapabilityRegistration
 from yoke.agent.models import Message
 from yoke.agent.tools import ToolRegistrationContext
 from yoke.agent.tools.context import ModelIdentity
 from yoke.ai import Agent
-from yoke.ai.providers.base import Provider
+from yoke.ai.providers.base import ImageGenerator, ProviderDefaults
 from yoke.ai.sdk.defaults import default_coding_agent_config
 from yoke.ai.sdk.runtime import bind_agent_tools_result
 
 
-class ProjectionProvider(Provider):
+class ProjectionProvider(ProviderDefaults):
     max_images_per_message = None
 
     def __init__(
@@ -37,6 +38,15 @@ class ProjectionProvider(Provider):
         self.supports_image_generation = supports_generation
         self.close_calls = 0
 
+    @override
+    def current_model_id(self) -> str | None:
+        return self.config.model
+
+    @property
+    @override
+    def image_generation(self) -> ImageGenerator | None:
+        return self if self.supports_image_generation else None
+
     def complete(
         self,
         messages: list[Message],
@@ -49,6 +59,11 @@ class ProjectionProvider(Provider):
         del prompt
         return ""
 
+    def edit_image(self, *, prompt: str, image_urls: list[str]) -> str:
+        del prompt, image_urls
+        return ""
+
+    @override
     def close(self) -> None:
         self.close_calls += 1
 

@@ -1,18 +1,19 @@
 from __future__ import annotations
 
-# ruff: noqa: D100, D101, D102, D103, S101
-
 from pathlib import Path
+from typing import override
 
-from yoke.agent.capabilities import create_builtin_capabilities
-from yoke.agent.capabilities import known_builtin_capability_ids
+from yoke.agent.capabilities import (
+    create_builtin_capabilities,
+    known_builtin_capability_ids,
+)
 from yoke.agent.models import Message
 from yoke.agent.tools import ToolRegistrationContext
 from yoke.agent.tools.context import ModelIdentity
-from yoke.ai.providers.base import Provider
+from yoke.ai.providers.base import ProviderDefaults
 
 
-class ProviderStub(Provider):
+class ProviderStub(ProviderDefaults):
     provider_name = "test"
     max_images_per_message = None
     supports_image_inputs = False
@@ -24,6 +25,10 @@ class ProviderStub(Provider):
 
     def __init__(self) -> None:
         self.config = self.Config()
+
+    @override
+    def current_model_id(self) -> str | None:
+        return self.config.model
 
     def complete(
         self,

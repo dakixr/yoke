@@ -20,7 +20,6 @@ from yoke.session.queue import (
     write_prompt_queue_snapshot,
 )
 
-
 STATES = [
     machine.Serving(),
     machine.Draining(machine.PendingExit.RESTART),

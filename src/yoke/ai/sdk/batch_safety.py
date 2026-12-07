@@ -5,9 +5,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 
+from yoke.ai.providers.plugin_adapter import provider_backend
 from yoke.ai.sdk.agent import Agent
-from yoke.ai.sdk.observability import BoundObserver
-from yoke.ai.sdk.observability import notify_observers
+from yoke.ai.sdk.observability import BoundObserver, notify_observers
 
 type RetryPredicate = Callable[[Exception], bool]
 
@@ -54,16 +54,16 @@ async def register_agent(
                 "agent_factory returned a closed Agent",
                 close_candidate=True,
             )
-        provider_identity = id(agent.provider)
-        existing = used_providers.get(provider_identity)
-        if existing is agent.provider:
+        backend = provider_backend(agent.provider)
+        provider_identity = id(backend)
+        if provider_identity in used_providers:
             return AgentRegistrationError(
                 "agent_factory must return an Agent with a fresh Provider "
                 "for every attempt",
                 close_candidate=True,
             )
         used_agents.add(agent)
-        used_providers[provider_identity] = agent.provider
+        used_providers[provider_identity] = backend
         return None
 
 
@@ -95,7 +95,7 @@ async def close_attempt_agent(
         return None
     try:
         await agent.aclose()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - the cleanup error is returned for the caller to report
         return exc
     return None
 
@@ -107,5 +107,5 @@ def _retry_decision(
         return True, error
     try:
         return predicate(error), error
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - a failing retry predicate stops retries and becomes the reported error
         return False, exc

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -126,7 +126,7 @@ def write_prompt_queue_snapshot(
 def prompt_queue_transaction(
     session_directory: Path,
     session_id: str,
-) -> Iterator[PromptQueueTransaction]:
+) -> Generator[PromptQueueTransaction]:
     """Load one queue inside a write transaction for read-modify-write.
 
     The transaction excludes every other writer, in this and other processes,

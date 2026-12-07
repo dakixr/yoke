@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import closing
 import os
 import re
 import select
 import threading
+from contextlib import closing
 from typing import cast
 
 from prompt_toolkit import PromptSession

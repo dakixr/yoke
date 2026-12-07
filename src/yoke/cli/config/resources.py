@@ -1,6 +1,6 @@
-"""Cleanup for optional resources created while configuring or running the CLI."""
+"""Cleanup for resources created while configuring or running the CLI."""
 
-from typing import Protocol, cast
+from typing import Protocol
 
 
 class Closeable(Protocol):
@@ -9,13 +9,10 @@ class Closeable(Protocol):
     def close(self) -> None: ...
 
 
-def close_quietly(resource: object, *, suppress_errors: bool = True) -> None:
-    """Close a supported resource, optionally preserving shutdown failures."""
-    # Dynamic adapters, including proxy objects, may expose close via __getattr__.
-    if not callable(getattr(resource, "close", None)):
-        return
+def close_quietly(resource: Closeable, *, suppress_errors: bool = True) -> None:
+    """Close a resource, optionally preserving shutdown failures."""
     try:
-        cast(Closeable, resource).close()
+        resource.close()
     except Exception:
         if not suppress_errors:
             raise

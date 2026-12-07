@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
 
+from yoke._json import JsonObject, is_json_dict
 from yoke.mcp.config import McpServerConfig
 
-JSON = dict[str, Any]
+JSON = JsonObject
 MCP_PROTOCOL_VERSION = "2025-03-26"
 
 
@@ -23,9 +23,48 @@ class McpToolInfo:
 
     name: str
     description: str
-    input_schema: JSON
-    output_schema: JSON | None = None
-    annotations: JSON | None = None
+    input_schema: dict[str, object]
+    output_schema: dict[str, object] | None = None
+    annotations: dict[str, object] | None = None
+
+
+def build_rpc_request(
+    request_id: int, method: str, params: Mapping[str, object] | None = None
+) -> dict[str, object]:
+    """Build one JSON-RPC 2.0 request envelope."""
+    payload: dict[str, object] = {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "method": method,
+    }
+    if params is not None:
+        payload["params"] = dict(params)
+    return payload
+
+
+def build_rpc_notification(
+    method: str, params: Mapping[str, object] | None = None
+) -> dict[str, object]:
+    """Build one JSON-RPC 2.0 notification envelope."""
+    payload: dict[str, object] = {"jsonrpc": "2.0", "method": method}
+    if params is not None:
+        payload["params"] = dict(params)
+    return payload
+
+
+def extract_rpc_result(
+    method: str, response: Mapping[str, object]
+) -> dict[str, object]:
+    """Unwrap one JSON-RPC response object or raise McpClientError."""
+    if "error" in response:
+        error = response["error"]
+        if isinstance(error, dict):
+            raise McpClientError(str(error.get("message") or error))
+        raise McpClientError(str(error))
+    result = response.get("result", {})
+    if not is_json_dict(result):
+        raise McpClientError(f"MCP request `{method}` returned a non-object result")
+    return result
 
 
 class McpSession:
@@ -37,7 +76,12 @@ class McpSession:
         self._initialized = False
         self._tool_cache: tuple[McpToolInfo, ...] | None = None
         self._tools_changed = False
+        self._next_id = 0
         self.server_instructions: str | None = None
+
+    def _allocate_id(self) -> int:
+        self._next_id += 1
+        return self._next_id
 
     def _open_transport(self) -> None:
         """Open the concrete transport before the common handshake."""
@@ -45,20 +89,20 @@ class McpSession:
     def _close_transport(self) -> None:
         """Close the concrete transport after the common session teardown."""
 
-    def _after_initialize(self, result: JSON) -> None:
+    def _after_initialize(self, result: dict[str, object]) -> None:
         """Allow a transport to capture handshake metadata."""
 
     def request(
         self,
         method: str,
-        params: JSON | None = None,
+        params: Mapping[str, object] | None = None,
         *,
         timeout: float,
         cancel_requested: Callable[[], bool] | None = None,
-    ) -> JSON:
+    ) -> dict[str, object]:
         raise NotImplementedError
 
-    def notify(self, method: str, params: JSON | None = None) -> None:
+    def notify(self, method: str, params: Mapping[str, object] | None = None) -> None:
         raise NotImplementedError
 
     def start(self) -> None:
@@ -116,15 +160,15 @@ class McpSession:
     def call_tool(
         self,
         name: str,
-        arguments: JSON,
+        arguments: Mapping[str, object],
         *,
         cancel_requested: Callable[[], bool] | None = None,
-    ) -> JSON:
+    ) -> dict[str, object]:
         """Call one MCP tool through the concrete request transport."""
         self.start()
         return self.request(
             "tools/call",
-            {"name": name, "arguments": arguments},
+            {"name": name, "arguments": dict(arguments)},
             timeout=self.server.tool_timeout_sec,
             cancel_requested=cancel_requested,
         )
@@ -135,31 +179,32 @@ class McpSession:
         self._initialized = False
 
 
-def _parse_tools(raw_tools: list[object]) -> list[McpToolInfo]:
+def _parse_tools(raw_tools: Sequence[object]) -> list[McpToolInfo]:
     """Parse a tools/list page while ignoring malformed entries."""
     tools: list[McpToolInfo] = []
     for item in raw_tools:
-        if not isinstance(item, dict):
-            continue
-        name = item.get("name")
-        if not isinstance(name, str) or not name.strip():
-            continue
-        description = item.get("description")
-        schema = item.get("inputSchema") or item.get("input_schema") or {}
-        input_schema = cast(JSON, schema) if isinstance(schema, dict) else {}
-        output_schema = item.get("outputSchema")
-        annotations = item.get("annotations")
-        tools.append(
-            McpToolInfo(
-                name=name,
-                description=description if isinstance(description, str) else "",
-                input_schema=input_schema,
-                output_schema=cast(JSON, output_schema)
-                if isinstance(output_schema, dict)
-                else None,
-                annotations=cast(JSON, annotations)
-                if isinstance(annotations, dict)
-                else None,
-            )
-        )
+        parsed = _parse_tool_entry(item)
+        if parsed is not None:
+            tools.append(parsed)
     return tools
+
+
+def _as_dict(value: object) -> dict[str, object] | None:
+    return value if is_json_dict(value) else None
+
+
+def _parse_tool_entry(item: object) -> McpToolInfo | None:
+    if not isinstance(item, dict):
+        return None
+    name = item.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    description = item.get("description")
+    schema = item.get("inputSchema") or item.get("input_schema") or {}
+    return McpToolInfo(
+        name=name,
+        description=description if isinstance(description, str) else "",
+        input_schema=_as_dict(schema) or {},
+        output_schema=_as_dict(item.get("outputSchema")),
+        annotations=_as_dict(item.get("annotations")),
+    )

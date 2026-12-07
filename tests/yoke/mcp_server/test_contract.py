@@ -6,14 +6,11 @@ import asyncio
 import json
 from pathlib import Path
 
-from yoke.mcp_server.config import MAX_SAFE_REMOTE_WAIT_MS
-from yoke.mcp_server.config import MCPServerConfig
-from yoke.mcp_server.registry import TOOL_REGISTRY
+from yoke.mcp_server.config import MAX_SAFE_REMOTE_WAIT_MS, MCPServerConfig
+from yoke.mcp_server.registry import TOOL_REGISTRY, LocalToolSpec
 from yoke.mcp_server.server import create_service
 
-from .helpers import memory_client
-from .helpers import structured
-
+from .helpers import memory_client, structured
 
 EXPECTED_TOOLS = [
     "read_file",
@@ -39,6 +36,22 @@ EXPECTED_TOOLS = [
     "write_binary_file",
     "export_file",
 ]
+
+
+def local_schema(name: str) -> dict[str, object]:
+    spec = TOOL_REGISTRY[name]
+    assert isinstance(spec, LocalToolSpec)
+    return spec.tool_class.model_json_schema(by_alias=True)
+
+
+def test_process_input_schema_has_no_top_level_description(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        service = create_service(MCPServerConfig(root=tmp_path))
+        async with memory_client(service) as client:
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+            assert "description" not in tools["process_input"].input_schema
+
+    asyncio.run(scenario())
 
 
 def test_registry_is_an_explicit_tool_allowlist(tmp_path: Path) -> None:
@@ -107,12 +120,8 @@ def test_registry_is_an_explicit_tool_allowlist(tmp_path: Path) -> None:
             assert skill_tool.annotations.read_only_hint is True
             assert patch_tool.annotations is not None
             assert patch_tool.annotations.destructive_hint is True
-            assert read_tool.input_schema == TOOL_REGISTRY[
-                "read_file"
-            ].tool_class.model_json_schema(by_alias=True)
-            assert image_tool.input_schema == TOOL_REGISTRY[
-                "view_image"
-            ].tool_class.model_json_schema(by_alias=True)
+            assert read_tool.input_schema == local_schema("read_file")
+            assert image_tool.input_schema == local_schema("view_image")
 
     asyncio.run(scenario())
 

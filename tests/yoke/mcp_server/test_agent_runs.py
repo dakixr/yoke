@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from copy import deepcopy
 import json
-from pathlib import Path
 import textwrap
+from copy import deepcopy
+from pathlib import Path
 from unittest.mock import Mock
 
 import jsonschema
-from jsonschema.validators import validator_for
 import pytest
+from jsonschema.validators import validator_for
 
 from yoke.mcp_server.config import MCPServerConfig
 from yoke.mcp_server.server import create_service
@@ -135,8 +135,7 @@ def test_agent_runs_filters_process_and_live_status_before_limit(
         )
         forbidden = Mock(side_effect=AssertionError("Not a registry snapshot read"))
         for name in (
-            "exec_command",
-            "exec_argv",
+            "spawn",
             "snapshots",
             "output_chunks",
             "observe_output",

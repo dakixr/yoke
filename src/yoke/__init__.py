@@ -1,20 +1,21 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
-from typing import Any
 
 from yoke._version import __version__
 
 if TYPE_CHECKING:
-    from yoke.agent import AfterToolCallContext
-    from yoke.agent import AfterToolCallResult
-    from yoke.agent import AgentContext
-    from yoke.agent import AgentResult
-    from yoke.agent import BeforeToolCallContext
-    from yoke.agent import BeforeToolCallResult
-    from yoke.agent import CompactionPolicy
-    from yoke.agent import ContextManager
-    from yoke.agent import RuntimeAgent
+    from yoke.agent import (
+        AfterToolCallContext,
+        AfterToolCallResult,
+        AgentContext,
+        AgentResult,
+        BeforeToolCallContext,
+        BeforeToolCallResult,
+        CompactionPolicy,
+        ContextManager,
+        RuntimeAgent,
+    )
     from yoke.agent.skills import load_skill_registry
 
 _AGENT_EXPORTS = frozenset(
@@ -32,7 +33,7 @@ _AGENT_EXPORTS = frozenset(
 )
 
 
-def __getattr__(name: str) -> Any:  # noqa: ANN401
+def __getattr__(name: str) -> object:
     """Load public SDK exports only when callers request them."""
     if name in _AGENT_EXPORTS:
         from yoke import agent
@@ -51,13 +52,13 @@ def __getattr__(name: str) -> Any:  # noqa: ANN401
 __all__ = [
     "AfterToolCallContext",
     "AfterToolCallResult",
-    "RuntimeAgent",
     "AgentContext",
     "AgentResult",
     "BeforeToolCallContext",
     "BeforeToolCallResult",
     "CompactionPolicy",
     "ContextManager",
-    "load_skill_registry",
+    "RuntimeAgent",
     "__version__",
+    "load_skill_registry",
 ]

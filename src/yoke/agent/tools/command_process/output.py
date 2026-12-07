@@ -48,19 +48,15 @@ class _OutputRecord:
 
 
 class RetainedProcessOutput:
-    """Own the consumable queue and one bounded cursor/history ring."""
+    """Own one bounded cursor/history output ring."""
 
     def __init__(self) -> None:
-        self._pending: deque[_OutputRecord] = deque()
-        self._pending_bytes = 0
-        self._pending_original_bytes = 0
         self._retained: deque[_OutputRecord] = deque()
         self._retained_bytes = 0
         self._next_seq = 1
         self._truncated_before_seq = 0
         self._original_bytes = 0
         self._previous_ended_cr = False
-        self._last_consumed_seq = 0
 
     def append(self, raw: bytes) -> None:
         if not raw:
@@ -73,14 +69,7 @@ class RetainedProcessOutput:
         )
         self._previous_ended_cr = decoded.endswith("\r")
         self._original_bytes += len(raw)
-        self._pending_original_bytes += len(raw)
         self._next_seq += 1
-
-        self._pending.append(record)
-        self._pending_bytes += len(raw)
-        while self._pending_bytes > MAX_RETAINED_OUTPUT_BYTES:
-            dropped = self._pending.popleft()
-            self._pending_bytes -= len(dropped.raw)
 
         self._retained.append(record)
         self._retained_bytes += len(raw)
@@ -88,22 +77,6 @@ class RetainedProcessOutput:
             dropped = self._retained.popleft()
             self._retained_bytes -= len(dropped.raw)
             self._truncated_before_seq = dropped.seq
-
-    def consume(self) -> tuple[str, int]:
-        records = tuple(self._pending)
-        output = _decode_records(
-            records,
-            first_has_previous=bool(
-                records and records[0].seq == self._last_consumed_seq + 1
-            ),
-        )
-        original_bytes = self._pending_original_bytes
-        if records:
-            self._last_consumed_seq = records[-1].seq
-        self._pending.clear()
-        self._pending_bytes = 0
-        self._pending_original_bytes = 0
-        return output, original_bytes
 
     def tail(self) -> str:
         return _decode_records(tuple(self._retained), first_has_previous=False)

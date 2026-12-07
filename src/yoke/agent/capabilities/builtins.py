@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import override
 
 from yoke.agent.capabilities.base import BaseCapability, CapabilityRegistration
 from yoke.agent.models import Message
+from yoke.agent.multimodal import provider_supports_image_inputs
 from yoke.agent.tools import (
     ApplyPatchTool,
     AttachImageTool,
@@ -40,13 +42,14 @@ from yoke.agent.tools.mcp import LazyMcpManager, register_mcp_tools
 from yoke.agent.tools.search_common import find_search_binary
 
 
-@dataclass(slots=True, frozen=True)
+@dataclass(slots=True)
 class ToolClassCapability(BaseCapability):
     """Capability implemented by static concrete tool classes."""
 
     capability_id: str
     tool_classes: tuple[type[LocalTool], ...]
 
+    @override
     def build_tools(
         self,
         context: ToolRegistrationContext,
@@ -62,6 +65,7 @@ class FileWriteCapability(BaseCapability):
 
     capability_id = "file.write"
 
+    @override
     def build_tools(
         self,
         context: ToolRegistrationContext,
@@ -74,6 +78,7 @@ class FileWriteCapability(BaseCapability):
             bind_tool_class(WriteTool, context),
         )
 
+    @override
     def system_messages(
         self,
         context: ToolRegistrationContext,
@@ -87,6 +92,7 @@ class FileWriteCapability(BaseCapability):
 class ImageAttachCapability(ToolClassCapability):
     """Attach-image capability hidden from image-less providers."""
 
+    @override
     def resolve(
         self,
         context: ToolRegistrationContext,
@@ -100,6 +106,7 @@ class ImageAttachCapability(ToolClassCapability):
 class ImageGenerationCapability(ToolClassCapability):
     """Generate images only when the active provider exposes the API."""
 
+    @override
     def resolve(
         self,
         context: ToolRegistrationContext,
@@ -114,6 +121,7 @@ class FileSearchCapability(BaseCapability):
 
     capability_id = "file.search"
 
+    @override
     def build_tools(
         self,
         context: ToolRegistrationContext,
@@ -136,6 +144,7 @@ class McpCapability(BaseCapability):
 
     capability_id = "mcp"
 
+    @override
     def build_tools(
         self,
         context: ToolRegistrationContext,
@@ -230,15 +239,8 @@ def context_supports_image_inputs(
     context: ToolRegistrationContext,
 ) -> bool | None:
     """Return image-input support for the current provider/model, if known."""
-    if getattr(context.provider, "provider_name", None) == "unavailable":
+    if context.provider.provider_name == "unavailable":
         return None
     if isinstance(context.model.supports_image_inputs, bool):
         return context.model.supports_image_inputs
-    current_model_info = getattr(context.provider, "current_model_info", None)
-    if callable(current_model_info):
-        model_info = current_model_info()
-        model_support = getattr(model_info, "supports_image_inputs", None)
-        if isinstance(model_support, bool):
-            return model_support
-    provider_support = getattr(context.provider, "supports_image_inputs", None)
-    return provider_support if isinstance(provider_support, bool) else None
+    return provider_supports_image_inputs(context.provider)

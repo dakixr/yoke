@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import override
+
+from pydantic import Field
 
 from yoke.agent.tools.processes.base import ManagedExecutionTool
-from yoke.agent.tools.python_env import current_python_executable
-from yoke.agent.tools.python_env import prepare_python_env
-from pydantic import Field
+from yoke.agent.tools.python_env import current_python_executable, prepare_python_env
 
 
 class PythonExecTool(ManagedExecutionTool):
@@ -35,6 +36,7 @@ class PythonExecTool(ManagedExecutionTool):
     )
     timeout: int = Field(default=180, ge=1)
 
+    @override
     def execute(self) -> dict[str, object]:
         """Run Python code and return output, status, and timing metadata."""
         try:
@@ -52,7 +54,7 @@ class PythonExecTool(ManagedExecutionTool):
                 env=env,
                 timeout_seconds=self.timeout,
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - tool failures are returned to the model as error results
             return self._error(str(exc))
         payload["python_executable"] = python_executable
         payload["timeout"] = self.timeout

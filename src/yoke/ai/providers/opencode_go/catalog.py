@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, field_validator
@@ -14,6 +14,7 @@ from yoke.ai.providers.openai_compat import build_model_catalog
 
 if TYPE_CHECKING:
     from yoke.ai.providers.opencode_go.provider import OpenCodeGoProvider
+    from yoke.ai.providers.plugins import ProviderPluginContext
 
 PROVIDER_NAME = "opencode-go"
 ENV_API_KEY = "OPENCODE_API_KEY"
@@ -61,12 +62,12 @@ OPENCODE_GO_REASONING_EFFORTS = (
 )
 
 
-def list_provider_models(context: Any) -> list[ProviderModelInfo]:
+def list_provider_models(context: object) -> list[ProviderModelInfo]:
     del context
     return cloned_model_catalog(MODEL_CATALOG)
 
 
-def register_provider(context: Any) -> OpenCodeGoProvider:
+def register_provider(context: ProviderPluginContext) -> OpenCodeGoProvider:
     env = os.environ if context.env is None else context.env
     api_key = env.get(ENV_API_KEY, "").strip()
     if not api_key:
@@ -156,9 +157,7 @@ class OpenCodeGoConfig(BaseModel):
 def _normalize_model_id(model_id: str) -> str:
     normalized = model_id.strip()
     prefix = f"{PROVIDER_NAME}/"
-    if normalized.startswith(prefix):
-        normalized = normalized[len(prefix) :]
-    return normalized
+    return normalized.removeprefix(prefix)
 
 
 def _max_output_tokens(model_id: str) -> int:

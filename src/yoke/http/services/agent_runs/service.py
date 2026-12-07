@@ -11,8 +11,8 @@ from typing import Protocol
 
 from yoke.http.errors import session_not_found
 from yoke.http.models.agent_run import public_snapshot
-from yoke.http.services.event_broker import EventService
 from yoke.http.runtime.registry import SessionRuntimeRegistry
+from yoke.http.services.event_broker import EventService
 
 LOGGER = logging.getLogger(__name__)
 EVENT = "session.agent.updated"
@@ -71,14 +71,7 @@ class AgentRunService:
             loaded = self.runtimes.loaded_runtimes()
             current = {}
             for session_id, runtime in loaded:
-                view = getattr(runtime, "agent_run_registry", None)
-                registry = (
-                    view()
-                    if callable(view)
-                    else getattr(runtime.process_manager(), "agent_runs", None)
-                )
-                if registry is not None:
-                    current[session_id] = registry
+                current[session_id] = runtime.agent_run_registry()
             with self._lock:
                 if self._closed:
                     return
@@ -101,7 +94,7 @@ class AgentRunService:
                         )
                         self._subscriptions[session_id] = (registry, unsubscribe)
                     self._changed(session_id, registry)
-        except Exception:  # noqa: BLE001 - observation must not fail a real turn
+        except Exception:
             LOGGER.exception("Agent registry reconciliation failed")
 
     def _changed(self, session_id: str, registry: RunRegistry) -> None:
@@ -158,7 +151,7 @@ class AgentRunService:
                 self._trim(rows)
                 for run_id in source_versions.keys() - rows.keys():
                     source_versions.pop(run_id)
-        except Exception:  # noqa: BLE001 - registry callbacks cannot fail SDK calls
+        except Exception:
             LOGGER.exception("Agent registry observation failed")
 
     def _persist(self, session_id: str, info: dict[str, object]) -> None:

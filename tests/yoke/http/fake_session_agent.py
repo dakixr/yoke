@@ -4,15 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Self
+from typing import Self, override
 
 from yoke.agent.loop import RuntimeAgent
 from yoke.agent.models import ConversationEntry, Message
 from yoke.agent.skills.models import ActiveSkill, SkillSpec
+from yoke.ai.providers.base import ProviderDefaults
 from yoke.session import SessionRecord
 
 
-class _UnusedProvider:
+class _UnusedProvider(ProviderDefaults):
     supports_image_inputs = True
 
     def complete(
@@ -33,6 +34,7 @@ class FakeSessionAgent(RuntimeAgent):
         self.fake_is_turn = False
         self.fake_native_fields = {*vars(self), "fake_native_fields"}
 
+    @override
     def fork(
         self, *, isolate_provider: bool = False, include_state: bool = True
     ) -> Self:
@@ -44,6 +46,7 @@ class FakeSessionAgent(RuntimeAgent):
         forked.fake_is_turn = True
         return forked
 
+    @override
     def load_owned_conversation(
         self,
         conversation_entries: list[ConversationEntry],

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING
 from yoke.agent.loop.types import BeforeToolCallContext, BeforeToolCallResult
 from yoke.http.models.client_session import ClientSessionRequest
 from yoke.http.models.human_input import ResolvedBy
-from yoke.http.services.human_input_service import HumanInputService
 from yoke.http.services.event_broker import EventService
+from yoke.http.services.human_input_service import HumanInputService
 
 if TYPE_CHECKING:
     from yoke.agent.loop.types import BeforeToolCallHook
@@ -56,8 +56,9 @@ class ClientSession:
         self.human_input = human_input
         self.events = events
         self.root = root
-        from yoke.environment import project_environment
         import os
+
+        from yoke.environment import project_environment
 
         self.environment = project_environment(
             root,
@@ -85,7 +86,7 @@ class ClientSession:
         )
 
     @contextmanager
-    def waiting(self, on_waiting: Callable[[bool], object]) -> Iterator[None]:
+    def waiting(self, on_waiting: Callable[[bool], object]) -> Generator[None]:
         """Bind a worker-local status callback without changing tool policy."""
         token = self._on_waiting.set(on_waiting)
         try:
@@ -99,7 +100,7 @@ class ClientSession:
         return ClientTurnActions(self, callback) if callback is not None else self
 
     @contextmanager
-    def _human_wait(self) -> Iterator[None]:
+    def _human_wait(self) -> Generator[None]:
         callback = self._on_waiting.get()
         if callback is not None:
             callback(True)

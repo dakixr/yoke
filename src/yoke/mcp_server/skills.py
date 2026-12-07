@@ -5,14 +5,15 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from pathlib import Path
-from typing import cast
+from typing import cast, override
 
-from pydantic import Field
-from pydantic import PrivateAttr
+from pydantic import Field, PrivateAttr
 
-from yoke.agent.skills.discovery import SkillDiscoveryError
-from yoke.agent.skills.discovery import builtin_skill_dir
-from yoke.agent.skills.discovery import load_skill
+from yoke.agent.skills.discovery import (
+    SkillDiscoveryError,
+    builtin_skill_dir,
+    load_skill,
+)
 from yoke.agent.skills.models import SkillSpec
 from yoke.agent.skills.registry import SkillRegistry
 from yoke.agent.tools.base import LocalTool
@@ -68,6 +69,7 @@ class MCPSkillTool(LocalTool):
 
     _skill_dirs: tuple[Path, ...] = PrivateAttr()
 
+    @override
     def _bind_context(self, **context: object) -> None:
         super()._bind_context(**context)
         skill_dirs = context.get("skill_dirs")
@@ -77,6 +79,7 @@ class MCPSkillTool(LocalTool):
             raise ValueError("skill_dirs is required for MCPSkillTool")
         self._skill_dirs = cast(tuple[Path, ...], skill_dirs)
 
+    @override
     def execute(self) -> dict[str, object]:
         """Return a catalog or the requested skill payloads."""
         registry = load_mcp_skill_registry(self._skill_dirs)

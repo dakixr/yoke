@@ -95,7 +95,7 @@ def _check_content(
                 }
                 if children != refs:
                     raise ValueError(f"Codec reference mismatch: {digest}")
-        except Exception as exc:  # noqa: BLE001 - diagnosis must continue per blob
+        except Exception as exc:  # noqa: BLE001 - the checker reports every codec failure
             result.problems.append(f"codec {digest}: {exc}")
     result.lines.append(f"codec reconstruction: sampled {len(rows)} blobs")
     # Events and queues deliberately have no FK: they may precede a session's

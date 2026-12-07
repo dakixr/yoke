@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-# ruff: noqa: D102,D103,S101
 import json
 from datetime import UTC, datetime
 from pathlib import Path

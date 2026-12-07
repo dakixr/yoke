@@ -1,14 +1,16 @@
 """Bounded deterministic model histories against the real input SQLite store."""
 
+from typing import override
 from uuid import uuid4
 
-from hypothesis import settings, strategies as st
+from hypothesis import settings
+from hypothesis import strategies as st
 from hypothesis.stateful import (
     RuleBasedStateMachine,
+    initialize,
     invariant,
     rule,
     run_state_machine_as_test,
-    initialize,
 )
 
 from yoke.http.models.prompt import PromptAdmissionRequest, QueuePatchRequest
@@ -18,8 +20,8 @@ from yoke.http.services.upload_service import UploadService
 from yoke.session import SessionStore
 from yoke.session.admissions import AdmissionStore
 from yoke.session.events import SessionEventJournal
-from yoke.session.input_phase import InputEvent, Paused, PauseCause, Queued
-from yoke.session.queue import prompt_queue_transaction, has_queued_prompts
+from yoke.session.input_phase import InputEvent, PauseCause, Paused, Queued
+from yoke.session.queue import has_queued_prompts, prompt_queue_transaction
 
 
 def service(directory):
@@ -226,10 +228,11 @@ def test_generated_input_histories(tmp_path):
                     "SELECT id,phase,position FROM inputs WHERE session_id='inputs'"
                 ).fetchall()
             assert {key: phase for key, phase, _ in rows} == self.phases
-            assert {key for key, phase, pos in rows if pos is not None} == set(
+            assert {key for key, _phase, pos in rows if pos is not None} == set(
                 self.queue
             )
 
+        @override
         def teardown(self):
             self.pending.store.database.close()
 

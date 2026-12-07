@@ -5,11 +5,12 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from yoke.agent.interruptions import INTERRUPTED_RESPONSE_NOTE
-from yoke.agent.models import ConversationEntry
-from yoke.agent.models import Message
-from yoke.agent.session_tree._tool_sequence import recovered_tool_result_entries
-from yoke.agent.session_tree._tool_sequence import tail_open_tool_call_ids
-from yoke.session import SessionTreeIndex
+from yoke.agent.models import ConversationEntry, Message
+from yoke.agent.session_tree._tool_sequence import (
+    recovered_tool_result_entries,
+    tail_open_tool_call_ids,
+)
+from yoke.agent.session_tree._topology import active_path, validate_topology
 
 
 def interrupted_turn_snapshot(
@@ -64,4 +65,4 @@ def active_branch_entries(
     leaf_id: str | None,
 ) -> list[ConversationEntry]:
     """Return borrowed active-path entries while preserving existing references."""
-    return list(SessionTreeIndex(entries, leaf_id).active_entry_refs())
+    return active_path(entries, validate_topology(entries, leaf_id))

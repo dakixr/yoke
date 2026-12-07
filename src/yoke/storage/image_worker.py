@@ -17,7 +17,7 @@ def reencode_image(
     raw: bytes, *, timeout: float = IMAGE_TRANSFORM_TIMEOUT_SECONDS
 ) -> str:
     """Contain native decoder crashes and kill hung decoders after five seconds."""
-    result = subprocess.run(  # noqa: S603 - fixed module in this interpreter
+    result = subprocess.run(
         [sys.executable, "-P", "-m", "yoke.storage.image_worker"],
         input=raw,
         capture_output=True,

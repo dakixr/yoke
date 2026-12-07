@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.yoke.session_rows import stored_entry_bytes, stored_session_bytes
 from yoke.agent.models import Message
 from yoke.agent.skills.models import ActiveSkill
 from yoke.session import SessionStore
@@ -13,7 +14,6 @@ from yoke.session.queue import (
     PersistedPromptQueue,
     write_prompt_queue_snapshot,
 )
-from tests.yoke.session_rows import stored_entry_bytes, stored_session_bytes
 from yoke.session.workspace import (
     WorkspaceBusy,
     WorkspaceConflict,
@@ -153,13 +153,14 @@ def test_invalid_destination_and_failed_append_leave_history_and_binding_unchang
 
 def test_nested_execution_leases_exclude_relocation_and_release_on_errors(tmp_path):
     store, _, _, new = saved(tmp_path)
-    with workspace_lease(store, "saved"):
-        with workspace_lease(store, "saved"):
-            with pytest.raises(WorkspaceBusy):
-                relocate_session_workspace(store, "saved", new)
-    with pytest.raises(RuntimeError):
-        with workspace_lease(store, "saved"):
-            raise RuntimeError("aborted worker")
+    with (
+        workspace_lease(store, "saved"),
+        workspace_lease(store, "saved"),
+        pytest.raises(WorkspaceBusy),
+    ):
+        relocate_session_workspace(store, "saved", new)
+    with pytest.raises(RuntimeError), workspace_lease(store, "saved"):
+        raise RuntimeError("aborted worker")
     assert relocate_session_workspace(store, "saved", new).root == str(new)
 
 
@@ -202,9 +203,11 @@ def test_relocation_never_retargets_pending_work(tmp_path, kind):
 
 def test_invalid_session_id_cannot_escape_workspace_lock_directory(tmp_path):
     store = SessionStore(tmp_path / "store")
-    with pytest.raises(ValueError, match="Session id"):
-        with workspace_lease(store, "../outside"):
-            pytest.fail("invalid id acquired a lease")
+    with (
+        pytest.raises(ValueError, match="Session id"),
+        workspace_lease(store, "../outside"),
+    ):
+        pytest.fail("invalid id acquired a lease")
     assert not (tmp_path / "outside.lock").exists()
 
 
@@ -232,13 +235,17 @@ def test_workspace_lease_keys_include_database_and_session(tmp_path):
             pass
         with workspace_lease(first, "other", exclusive=True):
             pass
-        with pytest.raises(WorkspaceBusy):
-            with workspace_lease(first, "same", exclusive=True):
-                pytest.fail("relocation acquired a leased workspace")
-    with workspace_lease(first, "same", exclusive=True):
-        with pytest.raises(WorkspaceBusy):
-            with workspace_lease(first, "same"):
-                pytest.fail("execution entered during relocation")
+        with (
+            pytest.raises(WorkspaceBusy),
+            workspace_lease(first, "same", exclusive=True),
+        ):
+            pytest.fail("relocation acquired a leased workspace")
+    with (
+        workspace_lease(first, "same", exclusive=True),
+        pytest.raises(WorkspaceBusy),
+        workspace_lease(first, "same"),
+    ):
+        pytest.fail("execution entered during relocation")
     with workspace_lease(first, "same"):
         pass
     assert not (first.directory / "workspaces").exists()

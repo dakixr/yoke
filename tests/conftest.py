@@ -25,6 +25,8 @@ from tests.yoke.scheduling import (
 )
 from tests.yoke.schema_fixture import (
     empty_schema as empty_schema,
+)
+from tests.yoke.schema_fixture import (
     fresh_database_from_schema as fresh_database_from_schema,
 )
 

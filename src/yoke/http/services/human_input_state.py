@@ -1,13 +1,10 @@
-"""The explicit lifecycle of one permission or question request.
-
-The transition table is pure data plus a pure function. The service holds the
-lock and performs I/O around it.
-"""
+"""Explicit lifecycle of one permission or question request."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import assert_never
 
 from yoke.http.models.human_input import ResolvedBy
 
@@ -23,7 +20,7 @@ class RequestEvent(StrEnum):
 
 
 class RequestPhase(StrEnum):
-    """The wire-visible phase used in conflict details and tests."""
+    """Wire-visible phase used in conflict details and tests."""
 
     PENDING = "pending"
     ANSWERED = "answered"
@@ -38,18 +35,18 @@ class Pending:
 
 
 @dataclass(frozen=True, slots=True)
-class Answered:
+class Answered[R]:
     """A human replied first. The value is the stored resolution."""
 
-    value: object
+    value: R
 
 
 @dataclass(frozen=True, slots=True)
-class Cancelled:
+class Cancelled[R]:
     """A turn stop or session close ended the wait with a resolution."""
 
     by: ResolvedBy
-    value: object
+    value: R
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,19 +55,21 @@ class Expired:
 
 
 @dataclass(frozen=True, slots=True)
-class Consumed:
+class Consumed[R]:
     """The waiting worker took the result. The tombstone stays for conflicts."""
 
-    previous: Answered | Cancelled | Expired
+    previous: Answered[R] | Cancelled[R] | Expired
 
 
-type RequestState = Pending | Answered | Cancelled | Expired | Consumed
+type RequestState[R] = Pending | Answered[R] | Cancelled[R] | Expired | Consumed[R]
+
+_CANCEL_ACTORS = frozenset({ResolvedBy.TURN_STOPPED, ResolvedBy.SESSION_CLOSED})
 
 
 class IllegalRequestTransition(Exception):
     """Raised for a move that the request lifecycle does not allow."""
 
-    def __init__(self, state: RequestState | None, event: RequestEvent) -> None:
+    def __init__[R](self, state: RequestState[R] | None, event: RequestEvent) -> None:
         self.state = state
         self.event = event
         super().__init__(
@@ -78,7 +77,7 @@ class IllegalRequestTransition(Exception):
         )
 
 
-def phase_of(state: RequestState | None) -> RequestPhase:
+def phase_of[R](state: RequestState[R] | None) -> RequestPhase:
     """Return the coarse phase of a state, or PENDING for a missing one."""
     match state:
         case None | Pending():
@@ -91,55 +90,48 @@ def phase_of(state: RequestState | None) -> RequestPhase:
             return RequestPhase.EXPIRED
         case Consumed():
             return RequestPhase.CONSUMED
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
-def resolution_of(state: RequestState | None) -> object | None:
+def resolution_of[R](state: RequestState[R] | None) -> R | None:
     """Return the stored resolution, including one kept by a tombstone."""
     match state:
         case Answered(value=value) | Cancelled(value=value):
             return value
-        case Consumed(previous=Answered(value=value)):
-            return value
-        case Consumed(previous=Cancelled(value=value)):
-            return value
-        case _:
+        case Consumed(previous=previous):
+            return resolution_of(previous)
+        case None | Pending() | Expired():
             return None
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
-def next_request_state(
-    state: RequestState | None,
+def next_request_state[R](
+    state: RequestState[R] | None,
     event: RequestEvent,
     *,
-    value: object | None = None,
+    value: R | None = None,
     by: ResolvedBy | None = None,
-) -> RequestState:
+) -> RequestState[R]:
     """Apply one event. Every unlisted move raises IllegalRequestTransition."""
-    if event is RequestEvent.CREATE:
-        if state is not None:
-            raise IllegalRequestTransition(state, event)
-        return Pending()
-    if state is None:
-        raise IllegalRequestTransition(state, event)
-    if isinstance(state, Pending):
-        if event is RequestEvent.ANSWER:
-            if value is None or by is not ResolvedBy.USER:
-                raise IllegalRequestTransition(state, event)
+    match state:
+        case None if event is RequestEvent.CREATE:
+            return Pending()
+        case Pending() if (
+            event is RequestEvent.ANSWER and by is ResolvedBy.USER and value is not None
+        ):
             return Answered(value)
-        if event is RequestEvent.CANCEL:
-            if (
-                value is None
-                or by is None
-                or by
-                not in {
-                    ResolvedBy.TURN_STOPPED,
-                    ResolvedBy.SESSION_CLOSED,
-                }
-            ):
-                raise IllegalRequestTransition(state, event)
+        case Pending() if (
+            event is RequestEvent.CANCEL
+            and by is not None
+            and by in _CANCEL_ACTORS
+            and value is not None
+        ):
             return Cancelled(by, value)
-        if event is RequestEvent.EXPIRE:
+        case Pending() if event is RequestEvent.EXPIRE:
             return Expired()
-    elif isinstance(state, (Answered, Cancelled, Expired)):
-        if event is RequestEvent.CONSUME:
+        case Answered() | Cancelled() | Expired() if event is RequestEvent.CONSUME:
             return Consumed(state)
-    raise IllegalRequestTransition(state, event)
+        case _:
+            raise IllegalRequestTransition(state, event)

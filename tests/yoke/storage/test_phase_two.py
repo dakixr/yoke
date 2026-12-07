@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-# ruff: noqa: S101,S603
-
 import asyncio
 import hashlib
 import json
@@ -44,7 +42,9 @@ def test_v1_migration_preserves_raw_entry_bytes_and_mutable_metadata(
             "INSERT INTO sessions (id, leaf_id, entry_count, message_bytes) VALUES (?, ?, ?, ?)",
             (record.id, record.leaf_id, len(raws), sum(map(len, raws))),
         )
-        for seq, (entry, raw) in enumerate(zip(record.conversation_entries, raws), 1):
+        for seq, (entry, raw) in enumerate(
+            zip(record.conversation_entries, raws, strict=True), 1
+        ):
             connection.execute(
                 "INSERT INTO entries (session_id, seq, id, parent_id, kind, message, metadata, rev) VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
                 (
@@ -111,7 +111,7 @@ def test_sql_pages_fetch_only_selected_payloads(
     selected: list[str] = []
     original_read = store.read_entries
 
-    def read(session_id, ids, **kwargs):  # noqa: ANN001,ANN202,ANN003
+    def read(session_id, ids, **kwargs):
         selected.extend(ids)
         return original_read(session_id, ids, **kwargs)
 
@@ -135,7 +135,7 @@ def test_sql_pages_fetch_only_selected_payloads(
     older = queries.page("large", limit=7, order="desc", anchor_id=page.entries[-1].id)
     assert older is not None and older.has_more
     assert len(selected) == 7
-    assert not set(entry.id for entry in page.entries) & set(selected)
+    assert not {entry.id for entry in page.entries} & set(selected)
 
 
 def test_upload_bytes_survive_removed_materialization_and_dedupe(
@@ -222,16 +222,16 @@ def test_phase_one_upload_import_preserves_bytes_and_binding(tmp_path: Path) -> 
     metadata = directory / "metadata.json"
     metadata.write_text(
         json.dumps(
-            dict(
-                id=upload_id,
-                session_id="owner",
-                name="legacy.txt",
-                mime="text/plain",
-                size=16,
-                path=str(path),
-                expires_at="2000-01-01",
-                durable=True,
-            )
+            {
+                "id": upload_id,
+                "session_id": "owner",
+                "name": "legacy.txt",
+                "mime": "text/plain",
+                "size": 16,
+                "path": str(path),
+                "expires_at": "2000-01-01",
+                "durable": True,
+            }
         )
     )
     service = UploadService(store)

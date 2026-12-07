@@ -1,16 +1,12 @@
 from __future__ import annotations
 
-# ruff: noqa: D100,D101,D102,D103,S101
-
 from pathlib import Path
 
 from yoke.agent.loop import RuntimeAgent
-from yoke.agent.models import ConversationEntry
-from yoke.agent.models import MemorySnapshot
-from yoke.agent.models import Message
+from yoke.agent.models import ConversationEntry, MemorySnapshot, Message
 from yoke.agent.skills.models import SkillSpec
 from yoke.agent.skills.registry import SkillRegistry
-from yoke.ai.providers.base import Provider
+from yoke.ai.providers.base import ProviderDefaults
 from yoke.cli.interactive.skill_commands import handle_skill_load
 from yoke.cli.render import build_console
 
@@ -18,7 +14,7 @@ from .support import CaptureStream
 from .terminal_daemon_support import terminal as terminal
 
 
-class SkillCommandProvider(Provider):
+class SkillCommandProvider(ProviderDefaults):
     def complete(
         self, messages: list[Message], tools: list[dict[str, object]]
     ) -> Message:

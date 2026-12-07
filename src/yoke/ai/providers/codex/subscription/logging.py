@@ -7,6 +7,7 @@ import os
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
+
 from yoke.environment import redact_observation
 
 
@@ -35,7 +36,7 @@ def log_provider_event(
                 )
             )
             handle.write("\n")
-    except Exception:
+    except Exception:  # noqa: BLE001 - diagnostic logging must never break a provider request
         return
 
 
@@ -55,7 +56,7 @@ def sanitize_log_value(value: object) -> object:
     if isinstance(value, Path):
         return str(value)
     if isinstance(value, dict):
-        return sanitize_log_fields(value)  # ty: ignore[invalid-argument-type]
+        return sanitize_log_fields(value)
     if isinstance(value, list | tuple):
         return [sanitize_log_value(item) for item in value[:20]]
     return str(value)

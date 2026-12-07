@@ -82,7 +82,7 @@ def import_legacy_session(
             )
     except _ImportMismatch as mismatch:
         return ImportResult(session_id, "mismatch", str(mismatch), count)
-    except Exception as exc:  # noqa: BLE001 - report and continue with the batch
+    except Exception as exc:  # noqa: BLE001 - one bad legacy session cannot abort the import
         return ImportResult(session_id, "failed", f"{type(exc).__name__}: {exc}")
     return ImportResult(session_id, "imported", None, count)
 

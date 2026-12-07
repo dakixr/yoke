@@ -11,22 +11,26 @@ from yoke.http.models.prompt import (
     PromptAdmissionRequest,
     PromptInput,
 )
+from yoke.http.runtime.prompt_input import validate_prompt
 from yoke.http.services.event_broker import EventService
 from yoke.http.services.prompt_queue import (
     fingerprint as _fingerprint,
+)
+from yoke.http.services.prompt_queue import (
     legacy_fingerprint as _legacy_fingerprint,
+)
+from yoke.http.services.prompt_queue import (
     receipt as _receipt,
 )
-from yoke.http.runtime.prompt_input import validate_prompt
 from yoke.http.services.upload_service import UploadService
-from yoke.session import SessionStore
+from yoke.session import SessionRecord, SessionStore
 from yoke.session.admissions import AdmissionAttachment, AdmissionRecord, AdmissionStore
-from yoke.session.queue import prompt_queue_transaction
 from yoke.session.input_lifecycle import InputLifecycle
 from yoke.session.input_phase import (
     InputEvent,
     Queued,
 )
+from yoke.session.queue import prompt_queue_transaction
 from yoke.session.workspace import (
     require_session_workspace,
 )
@@ -174,7 +178,7 @@ class PromptAdmissionService:
                 )
             return _receipt(admission)
 
-    def _require_session(self, session_id: str):  # noqa: ANN202
+    def _require_session(self, session_id: str) -> SessionRecord:
         record = self.store.summary_record(session_id)
         if record is None:
             raise session_not_found()

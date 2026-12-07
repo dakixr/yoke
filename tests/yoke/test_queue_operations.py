@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-# ruff: noqa: D100,D103,S101
-
 import pytest
 
 from yoke.session.queue import (

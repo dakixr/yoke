@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import base64
 import json
-import time
 import subprocess
+import time
 from dataclasses import dataclass, field
-from typing import Any
 
+from yoke._json import is_json_dict, is_json_list
 from yoke.storage.image_worker import reencode_image
 
 
@@ -16,15 +16,15 @@ class CompactionDeferred(Exception):
     """The idle budget expired; the original blob remains eligible and intact."""
 
 
-def strip_usage_raw(value: Any) -> None:
+def strip_usage_raw(value: object) -> None:
     """Drop raw usage on messages, including retained handoff messages."""
-    if isinstance(value, list):
+    if is_json_list(value):
         for item in value:
             strip_usage_raw(item)
-    elif isinstance(value, dict):
+    elif is_json_dict(value):
         if value.get("role") in {"assistant", "user", "tool", "system"}:
             usage = value.get("usage")
-            if isinstance(usage, dict):
+            if is_json_dict(usage):
                 usage.pop("raw", None)
         for child in value.values():
             strip_usage_raw(child)
@@ -39,22 +39,21 @@ class ImageTransform:
     failed_urls: set[str] = field(default_factory=set)
     deadline: float | None = None
 
-    def apply(self, value: Any) -> None:
+    def apply(self, value: object) -> None:
         """Visit only image_url and local_image carriers, including metadata."""
-        if isinstance(value, list):
+        if is_json_list(value):
             for item in value:
                 self.apply(item)
-        elif isinstance(value, dict):
-            if value.get("type") == "image_url" and isinstance(
-                value.get("image_url"), dict
-            ):
-                self._replace(value["image_url"], "url")
+        elif is_json_dict(value):
+            image_url = value.get("image_url")
+            if value.get("type") == "image_url" and is_json_dict(image_url):
+                self._replace(image_url, "url")
             elif value.get("type") == "local_image":
                 self._replace(value, "data_url")
             for child in value.values():
                 self.apply(child)
 
-    def _replace(self, carrier: dict[str, Any], key: str) -> None:
+    def _replace(self, carrier: dict[str, object], key: str) -> None:
         url = carrier.get(key)
         if not isinstance(url, str) or not url.startswith("data:"):
             return
@@ -84,7 +83,7 @@ class ImageTransform:
                     raise CompactionDeferred from exc
         except CompactionDeferred:
             raise
-        except Exception:  # noqa: BLE001 - retain every undecodable image inline
+        except Exception:  # noqa: BLE001 - an undecodable image stays inline and is counted
             self.failures += 1
             self.failed_urls.add(url)
             return

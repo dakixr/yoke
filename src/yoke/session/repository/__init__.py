@@ -9,9 +9,6 @@ from yoke.session.repository.models import (
     SessionTreeConflict as SessionTreeConflict,
 )
 from yoke.session.repository.store import SessionStore as SessionStore
-from yoke.session.repository.tree_index import (
-    SessionTreeIndex as SessionTreeIndex,
-)
 from yoke.session.repository.utils import (
     default_session_directory as default_session_directory,
 )

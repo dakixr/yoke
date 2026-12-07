@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 from contextvars import Context
+from typing import override
 
 import pytest
 
+from tests.yoke.ai.test_agent_run_tracking import Provider, config
 from yoke.agent_runs import AgentRunRegistry
 from yoke.agent_runs.context import Binding, bind_binding
 from yoke.agent_runs.protocol import ENVIRONMENT_KEY, RegistrationError
 from yoke.agent_runs.records import Owner
 from yoke.ai import Agent
-
-from tests.yoke.ai.test_agent_run_tracking import Provider, config
 
 
 @pytest.mark.parametrize("lost_ack", [False, True])
@@ -25,6 +25,7 @@ def test_retry_captured_authority_after_initial_retention_failure(
     original = Binding.retain
 
     class ParentProvider(Provider):
+        @override
         def complete(self, messages, tools):
             def fail(host, *args, **kwargs):
                 if lost_ack:
@@ -154,6 +155,7 @@ def test_lost_retention_ack_recovers_or_releases_after_parent_expiry(
 
 def test_unconfirmed_launches_have_bounded_capacity(monkeypatch):
     import os
+
     from yoke.agent_runs import capabilities
 
     monkeypatch.setattr(capabilities, "MAX_UNATTACHED_LAUNCHES", 2)

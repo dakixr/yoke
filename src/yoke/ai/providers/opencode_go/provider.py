@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from typing import override
 
 import httpx
 
@@ -27,7 +28,7 @@ from yoke.ai.providers.opencode_go.catalog import (
     _normalize_model_id,
 )
 from yoke.ai.providers.opencode_go.chat import GoChatProvider
-from yoke.ai.providers.responses import complete_response
+from yoke.ai.providers.responses import ResponsesRequestConfig, complete_response
 
 
 class OpenCodeGoProvider(
@@ -57,6 +58,7 @@ class OpenCodeGoProvider(
         self._client = http_client or self._new_client()
         self._openai_provider = self._build_openai_provider(config, http_client)
 
+    @override
     def _new_client(self) -> httpx.Client:
         return httpx.Client(
             timeout=self.config.timeout_seconds,
@@ -92,12 +94,15 @@ class OpenCodeGoProvider(
             upstream_model=config.upstream_model,
         )
 
+    @override
     def _fork_client(self) -> httpx.Client | None:
         return None if self._owns_client else self._client
 
+    @override
     def list_models(self) -> list[ProviderModelInfo]:
         return cloned_model_catalog(self.config.model_catalog)
 
+    @override
     def set_model(self, model_id: str, *, reasoning_effort: str | None = None) -> None:
         set_config_model_from_catalog(
             self.config,
@@ -108,6 +113,7 @@ class OpenCodeGoProvider(
         )
         self._sync_openai_config()
 
+    @override
     def set_session_id(self, session_id: str) -> None:
         """Bind subsequent requests to one stable OpenCode Go session."""
         normalized = session_id.strip()
@@ -116,6 +122,7 @@ class OpenCodeGoProvider(
         self.config.session_id = normalized
         self._openai_provider.set_request_header("x-opencode-session", normalized)
 
+    @override
     def complete(
         self, messages: list[Message], tools: list[dict[str, object]]
     ) -> Message:
@@ -128,6 +135,7 @@ class OpenCodeGoProvider(
             )
         return self._openai_provider.complete(messages, tools)
 
+    @override
     def complete_with_cancel(
         self,
         messages: list[Message],
@@ -151,6 +159,7 @@ class OpenCodeGoProvider(
             cancel_requested=cancel_requested,
         )
 
+    @override
     def close(self) -> None:
         self._openai_provider.close()
         if self._owns_client:
@@ -172,24 +181,27 @@ class OpenCodeGoProvider(
         *,
         cancel_requested: Callable[[], bool],
     ) -> Message:
-        return complete_response(
+        request_config = ResponsesRequestConfig(
             client=self._client,
             url=f"{self.config.base_url}/responses",
             api_key=self.config.api_key,
             provider_name=PROVIDER_NAME,
             model=self.config.upstream_model(self.config.model),
-            messages=messages,
-            tools=tools,
             reasoning_effort=self.config.reasoning_effort,
             max_output_tokens=_max_output_tokens(self.config.model),
             max_retries=self.config.max_retries,
             retry_backoff_seconds=self.config.retry_backoff_seconds,
             max_retry_backoff_seconds=self.config.max_retry_backoff_seconds,
-            cancel_requested=cancel_requested,
-            sleep=self._sleep,
             request_headers={"x-opencode-session": self.config.session_id},
             get_client=lambda: self._client,
             reset_client=self._reset_responses_client_for_retry,
+        )
+        return complete_response(
+            request_config,
+            messages,
+            tools,
+            cancel_requested=cancel_requested,
+            sleep=self._sleep,
         )
 
     def _reset_responses_client_for_retry(self) -> None:

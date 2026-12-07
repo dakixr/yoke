@@ -7,13 +7,13 @@ from pathlib import Path
 
 from yoke.agent.loop import RuntimeAgent
 from yoke.agent.models import Message
-from yoke.ai.providers.base import Provider
+from yoke.ai.providers.base import ProviderDefaults
 from yoke.cli.backend.models import PendingPrompt
 
 from .terminal_daemon_support import terminal as terminal
 
 
-class HeldProvider(Provider):
+class HeldProvider(ProviderDefaults):
     """Hold the first ordinary turn until released, so later inputs stay queued."""
 
     def __init__(self) -> None:

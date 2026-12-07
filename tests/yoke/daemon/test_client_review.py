@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from yoke.daemon import build, client, instance
-from yoke.daemon.environment import spawn_environment
+from yoke.daemon.client import spawn_environment
 from yoke.daemon.lifecycle import DaemonLifecycle
 from yoke.daemon.paths import DaemonPaths
 from yoke.session.repository.utils import default_database_path
@@ -21,7 +21,10 @@ def test_two_disk_builds_and_leases_cannot_ping_pong(
     tmp_path, monkeypatch, short_socket_dir, versions
 ):
     paths = DaemonPaths(tmp_path, short_socket_dir)
-    builds = [f"{version}+g{tree}" for version, tree in zip(versions, ("aaaa", "bbbb"))]
+    builds = [
+        f"{version}+g{tree}"
+        for version, tree in zip(versions, ("aaaa", "bbbb"), strict=True)
+    ]
     running = builds[0]
     restarts = []
     lifecycle = DaemonLifecycle(idle_exit=False)
@@ -230,5 +233,5 @@ def test_windows_old_protocol_discovery_fails_with_upgrade_advice(
     monkeypatch.setattr(client, "daemon_alive", lambda paths: True)
     monkeypatch.setattr(client, "protocol_version", lambda: "2")
     monkeypatch.setattr(client, "_verified_tcp", lambda endpoint: False)
-    with pytest.raises(client.DaemonIncompatible, match="TCP identity.*Upgrade"):
+    with pytest.raises(client.DaemonIncompatible, match=r"TCP identity.*Upgrade"):
         client.find_daemon(paths)

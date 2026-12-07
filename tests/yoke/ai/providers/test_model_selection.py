@@ -1,24 +1,19 @@
 from __future__ import annotations
 
-# ruff: noqa: ANN001, ANN201, D100, D103, S101
+import pytest
+from pydantic import ValidationError
 
 from yoke.ai.providers.base import ProviderModelInfo
 from yoke.ai.providers.model_selection import (
     compatible_reasoning_effort_for_model,
-)
-from yoke.ai.providers.model_selection import (
     default_reasoning_effort_for_model,
-)
-from yoke.ai.providers.model_selection import (
     set_config_model_from_catalog,
 )
-import pytest
-from pydantic import ValidationError
 
 
 class _Config:
     def __init__(self) -> None:
-        self.model: str | None = None
+        self.model = ""
         self.reasoning_effort: str | None = None
 
 

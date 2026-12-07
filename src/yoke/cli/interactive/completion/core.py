@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator
-from typing import Protocol
+from typing import Protocol, override
 
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
 from prompt_toolkit.document import Document
@@ -35,6 +35,7 @@ class SlashCommandCompleter(Completer):
         self.commands = tuple(commands)
         self._skill_provider = skill_provider or (lambda: skills)
 
+    @override
     def get_completions(
         self,
         document: Document,

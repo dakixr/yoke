@@ -44,6 +44,6 @@ class CodexSubscriptionConfig(BaseModel):
     max_retries: int = 5
     retry_backoff_seconds: float = 1.0
     max_retry_backoff_seconds: float = 15.0
-    reasoning_effort: str = "medium"
+    reasoning_effort: str | None = "medium"
     text_verbosity: str = "medium"
     logs_dir: Path = Field(default_factory=resolve_codex_logs_dir)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import override
+
 from pydantic import Field
 
 from yoke.agent.tools.command_process.coordination import (
@@ -36,6 +38,7 @@ class ProcessReadTool(ProcessReadRequest, ManagedCommandTool):
         "Reads never consume shared output, send input, or stop a process."
     )
 
+    @override
     def execute(self) -> dict[str, object]:
         result = read_processes(
             self._manager(), self, cancel_requested=self._is_cancel_requested
@@ -43,7 +46,7 @@ class ProcessReadTool(ProcessReadRequest, ManagedCommandTool):
         for item in result["items"]:
             if item.get("running") is False:
                 self._mark_completion_seen(item["session_id"])
-        return result
+        return dict(result)
 
 
 class ProcessInputTool(ManagedCommandTool):
@@ -82,6 +85,7 @@ class ProcessInputTool(ManagedCommandTool):
     )
     max_output_tokens: int | None = Field(default=None, ge=1, le=200_000, strict=True)
 
+    @override
     def execute(self) -> dict[str, object]:
         if self._is_cancel_requested():
             return self._error(
@@ -102,7 +106,7 @@ class ProcessInputTool(ManagedCommandTool):
             )
         written: bool | None = False
         try:
-            managed = manager._get(self.session_id)
+            managed = manager.get_process(self.session_id)
             # Input plus its immediate response is serialized, independently of reads.
             with acquired(managed.input_lock, self._is_cancel_requested):
                 page(manager, cursor, 0)  # Validate cursor before any side effect.
@@ -159,6 +163,7 @@ class ProcessCancelTool(ManagedCommandTool):
     )
     session_id: int = Field(ge=1, strict=True)
 
+    @override
     def execute(self) -> dict[str, object]:
         try:
             manager = self._manager()

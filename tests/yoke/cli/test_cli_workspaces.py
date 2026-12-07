@@ -1,7 +1,5 @@
 """Workspace recovery must not construct providers or rewrite saved history."""
 
-# ruff: noqa: ANN001, ANN002, ANN003, D103, S101
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -10,25 +8,25 @@ from unittest.mock import Mock
 import pytest
 from typer.testing import CliRunner
 
+from tests.yoke.session_rows import stored_session_bytes
 from yoke.agent.models import Message
-from yoke.cli.main import app
 from yoke.cli.backend.startup import (
     run_daemon_cli,
     run_daemon_headless,
     run_daemon_interactive,
 )
 from yoke.cli.config import CLIArgs
+from yoke.cli.config import runtime as config_runtime
+from yoke.cli.main import app
 from yoke.session import SessionStore
 from yoke.session.workspace import (
     WorkspaceUnavailable,
     require_session_workspace,
+    workspace_lease,
 )
-from yoke.session.workspace import workspace_lease
 
 from .support import CaptureStream
 from .terminal_daemon_support import ReplyProvider, terminal_daemon
-from yoke.cli.config import runtime as config_runtime
-from tests.yoke.session_rows import stored_session_bytes
 
 
 @pytest.fixture

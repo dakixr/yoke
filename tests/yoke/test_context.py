@@ -1,13 +1,11 @@
-# ruff: noqa: D100,D103,E501,S101
-
 from __future__ import annotations
 
 from yoke.agent.compaction import CompactionPolicy
 from yoke.agent.context import ContextManager
+from yoke.agent.models import ConversationEntry, Message, ToolCall, ToolFunction
 from yoke.ai.providers.openai_compat import (
     normalize_openai_request_messages,
 )
-from yoke.agent.models import ConversationEntry, Message, ToolCall, ToolFunction
 
 
 def test_append_tool_result_uses_compact_json() -> None:

@@ -4,16 +4,13 @@ from __future__ import annotations
 
 import shlex
 from pathlib import Path
-from typing import Self
+from typing import Self, override
 
-from pydantic import AliasChoices
-from pydantic import ConfigDict
-from pydantic import Field
-from pydantic import model_validator
+from pydantic import AliasChoices, ConfigDict, Field, model_validator
 
+from yoke.agent.tools.processes import ProcessInputTool
 from yoke.agent.tools.processes.base import ManagedCommandTool as ManagedCommandTool
 from yoke.agent.tools.processes.base import ManagedExecutionTool
-from yoke.agent.tools.processes import ProcessInputTool
 from yoke.agent.tools.python_env import prepare_python_env
 
 
@@ -81,6 +78,7 @@ class ExecCommandTool(ManagedExecutionTool):
             raise ValueError("shell cannot be combined with argv.")
         return self
 
+    @override
     def execute(self) -> dict[str, object]:
         """Start a command once and return a cursor into retained output."""
         try:
@@ -98,16 +96,15 @@ class ExecCommandTool(ManagedExecutionTool):
                     tty=self.tty,
                     timeout_seconds=None,
                 )
-            else:
-                assert self.cmd is not None
-                return self._start(
-                    command=self.cmd,
-                    cwd=cwd,
-                    tty=self.tty,
-                    shell=self.shell,
-                    login=self.login,
-                )
-        except Exception as exc:
+            assert self.cmd is not None
+            return self._start(
+                command=self.cmd,
+                cwd=cwd,
+                tty=self.tty,
+                shell=self.shell,
+                login=self.login,
+            )
+        except Exception as exc:  # noqa: BLE001 - tool failures are returned to the model as error results
             return self._error(str(exc))
 
     def _resolve_workdir(self) -> Path:

@@ -6,13 +6,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
-from yoke.agent.compaction import CompactionPreparation
-from yoke.agent.compaction import CompactionResult
+from yoke.agent.compaction import CompactionPreparation, CompactionResult
 from yoke.agent.interruptions import INTERRUPTED_TURN_NOTICE as INTERRUPTED_TURN_NOTICE
-from yoke.agent.models import AgentContext
-from yoke.agent.models import ConversationEntry
-from yoke.agent.models import Message
-from yoke.agent.models import ToolCall
+from yoke.agent.models import AgentContext, ConversationEntry, Message, ToolCall
 
 
 @dataclass(slots=True)

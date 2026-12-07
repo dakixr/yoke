@@ -5,7 +5,6 @@ over an injected HTTP transport (or WebSocket factory for Codex WS) and asserts
 the observable policy: attempts made, sleeps requested, the error raised.
 """
 
-# ruff: noqa: D103, S101
 from __future__ import annotations
 
 import json
@@ -14,7 +13,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import httpx
 import pytest
@@ -23,6 +22,13 @@ from websockets.exceptions import ConnectionClosedError, InvalidStatus
 from websockets.frames import Close
 from websockets.http11 import Response as WsResponse
 
+from tests.yoke.ai.providers.transport_support import (
+    HTTP_KINDS,
+    _response,
+)
+from tests.yoke.ai.providers.transport_support import (
+    _credentials as _credentials,
+)
 from yoke.agent.models import Message
 from yoke.ai.providers.base import ProviderCancelledError, ProviderError
 from yoke.ai.providers.codex.subscription import (
@@ -37,12 +43,6 @@ from yoke.ai.providers.openai_compat import (
 )
 from yoke.ai.providers.opencode_go import OpenCodeGoConfig, OpenCodeGoProvider
 from yoke.ai.providers.zai import ZAIConfig, ZAIProvider
-
-from tests.yoke.ai.providers.transport_support import (
-    HTTP_KINDS,
-    _credentials as _credentials,
-    _response,
-)
 
 ALL_KINDS = (*HTTP_KINDS, "codex-ws")
 HTML_502 = (
@@ -324,12 +324,14 @@ class ToLocal(httpx.BaseTransport):
         self.port = port
         self.inner = httpx.HTTPTransport()
 
+    @override
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         request.url = request.url.copy_with(
             scheme="http", host="127.0.0.1", port=self.port
         )
         return self.inner.handle_request(request)
 
+    @override
     def close(self) -> None:
         self.inner.close()
 
@@ -410,6 +412,7 @@ class CutStream(httpx.SyncByteStream):
         self.prefix = prefix
         self.error = error
 
+    @override
     def __iter__(self) -> Iterator[bytes]:
         yield self.prefix
         raise self.error

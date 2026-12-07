@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from yoke.agent.models import ConversationEntry
-from yoke.agent.models import ConversationEntryKind
-from yoke.agent.models import MemorySnapshot
-from yoke.agent.models import Message
+from yoke.agent.models import (
+    ConversationEntry,
+    ConversationEntryKind,
+    MemorySnapshot,
+    Message,
+)
 
-from .values import EntryRef
-from .values import MessageView
+from .values import EntryRef, MessageView
 
 
 @dataclass(frozen=True, slots=True)

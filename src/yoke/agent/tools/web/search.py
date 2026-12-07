@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import html
 import re
-from urllib.parse import parse_qs
-from urllib.parse import unquote
-from urllib.parse import urljoin
-from urllib.parse import urlparse
+from typing import TYPE_CHECKING
+from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 from defusedxml import ElementTree
 
 from yoke._tls import tls_verification_enabled
-from yoke.agent.tools.web.common import domain_for
-from yoke.agent.tools.web.common import DuckDuckGoHTMLParser
-from yoke.agent.tools.web.common import http_user_agent
-from yoke.agent.tools.web.common import source_type_for
+from yoke.agent.tools.web.common import (
+    DuckDuckGoHTMLParser,
+    domain_for,
+    http_user_agent,
+    source_type_for,
+)
+
+if TYPE_CHECKING:
+    import httpx
 
 
 def web_search(
@@ -53,7 +56,7 @@ def web_search(
                     if duckduckgo_blocked
                     else "DuckDuckGo returned no parseable results"
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - fall back to the next search backend
                 duckduckgo_failed = True
                 duckduckgo_results = []
                 fallback_reason = f"DuckDuckGo request failed: {exc}"
@@ -74,7 +77,7 @@ def web_search(
                 bing_results = _bing_rss_search_results(
                     bing_response.text, max_results=max_results
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - fall back to the next search backend
                 if duckduckgo_failed or duckduckgo_blocked:
                     return {
                         "ok": False,
@@ -95,14 +98,13 @@ def web_search(
             )
         finally:
             client.close()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - tool failures are returned to the model as error results
         return {"ok": False, "error": str(exc), "query": query}
 
 
-def _duckduckgo_challenge(response: object) -> bool:
-    status_code = getattr(response, "status_code", None)
-    text = str(getattr(response, "text", "")).lower()
-    return status_code == 202 or any(
+def _duckduckgo_challenge(response: httpx.Response) -> bool:
+    text = response.text.lower()
+    return response.status_code == 202 or any(
         marker in text
         for marker in (
             "anomaly-modal",

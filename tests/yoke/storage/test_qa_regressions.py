@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-# ruff: noqa: S101
-
 import asyncio
 import os
 import sqlite3
@@ -193,19 +191,23 @@ def test_upload_pin_and_delete_rollback_preserve_native_file(tmp_path: Path) -> 
             session_id="s",
         )
     )
-    reference = dict(session_id="s", name=info.name, mime=info.mime)
+    reference = {"session_id": "s", "name": info.name, "mime": info.mime}
     path = uploads.resolve(info.uri, **reference)
-    with pytest.raises(RuntimeError, match="abort"):
-        with prompt_queue_transaction(store.directory, "s"):
-            uploads.pin(info.uri, **reference)
-            raise RuntimeError("abort")
+    with (
+        pytest.raises(RuntimeError, match="abort"),
+        prompt_queue_transaction(store.directory, "s"),
+    ):
+        uploads.pin(info.uri, **reference)
+        raise RuntimeError("abort")
     with store.database.read() as connection:
         assert connection.execute("SELECT durable FROM uploads").fetchone() == (0,)
-    with pytest.raises(RuntimeError, match="abort"):
-        with prompt_queue_transaction(store.directory, "s"):
-            assert uploads.delete_bound_upload(info.uri, session_id="s")
-            assert path.exists()
-            raise RuntimeError("abort")
+    with (
+        pytest.raises(RuntimeError, match="abort"),
+        prompt_queue_transaction(store.directory, "s"),
+    ):
+        assert uploads.delete_bound_upload(info.uri, session_id="s")
+        assert path.exists()
+        raise RuntimeError("abort")
     assert path.read_bytes() == b"native attachment"
     assert uploads.resolve(info.uri, **reference) == path
     with prompt_queue_transaction(store.directory, "s"):

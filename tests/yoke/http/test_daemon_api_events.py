@@ -9,19 +9,18 @@ from threading import Event
 from time import monotonic
 
 import pytest
-
 from fastapi import Request
 from fastapi.testclient import TestClient
 
+from tests.yoke.http.test_runtime_lifetime_regressions import (
+    TOKEN,
+    _create_session,
+)
 from yoke.http.app import HttpAppSettings, create_app
 from yoke.http.routes.event import stream_events
 from yoke.http.runtime.execution import _PUBLIC_AGENT_EVENTS
 from yoke.http.runtime.turns import TurnExecution
 from yoke.session.admissions import AdmissionRecord
-from tests.yoke.http.test_runtime_lifetime_regressions import (
-    TOKEN,
-    _create_session,
-)
 
 
 @pytest.fixture(autouse=True)

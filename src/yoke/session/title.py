@@ -8,12 +8,9 @@ from collections.abc import Sequence
 from yoke.agent.loop import RuntimeAgent
 from yoke.agent.models import Message
 from yoke.agent.multimodal import messages_for_provider_capabilities
-from yoke.ai.providers.base import Provider
-from yoke.ai.providers.base import complete_with_cancel
-from yoke.ai.providers.base import fork_provider
+from yoke.ai.providers.base import Provider, complete_with_cancel, fork_provider
 from yoke.ai.providers.usage_context import usage_metric_context
 from yoke.session import fallback_session_title
-
 
 LOGGER = logging.getLogger(__name__)
 SESSION_TITLE_PROMPT = (
@@ -25,16 +22,13 @@ SESSION_TITLE_RETRY_PROMPT = "Return only the 6-word-or-shorter title now."
 
 
 def generate_session_title(
-    agent: object,
+    agent: RuntimeAgent,
     messages: Sequence[Message],
 ) -> str | None:
     """Generate a title from a conversation without changing its transcript."""
-    provider = getattr(agent, "provider", None)
-    if provider is None or not messages:
+    if not messages:
         return None
-    provider, request_messages, tools = build_session_title_request(
-        agent, messages, provider
-    )
+    provider, request_messages, tools = build_session_title_request(agent, messages)
     for attempt in range(2):
         try:
             with usage_metric_context(call_kind="session_title"):
@@ -43,7 +37,7 @@ def generate_session_title(
                     request_messages,
                     tools,
                 )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 - title generation is optional
             LOGGER.warning("Session title generation failed: %s", exc)
             return None
         title = normalize_generated_title(response.plain_text_content)
@@ -56,19 +50,16 @@ def generate_session_title(
 
 
 def build_session_title_request(
-    agent: object,
+    agent: RuntimeAgent,
     messages: Sequence[Message],
-    provider: Provider,
 ) -> tuple[Provider, list[Message], list[dict[str, object]]]:
     """Append a title instruction to the canonical provider request."""
-    tools: list[dict[str, object]] = []
-    provider_messages = [message.model_copy(deep=True) for message in messages]
-    if isinstance(agent, RuntimeAgent):
-        context = agent.context_for_messages(messages)
-        provider_messages = messages_for_provider_capabilities(
-            agent.context_manager.messages_for_provider(context), provider
-        )
-        tools = agent.tool_definitions()
+    provider = agent.provider
+    context = agent.context_for_messages(messages)
+    provider_messages = messages_for_provider_capabilities(
+        agent.context_manager.messages_for_provider(context), provider
+    )
+    tools = agent.tool_definitions()
     provider_messages.append(Message.user(SESSION_TITLE_PROMPT))
     return fork_provider(provider), provider_messages, tools
 

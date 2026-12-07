@@ -8,7 +8,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from yoke.agent.tools.processes.cursor import CURSOR_LENGTH, CURSOR_PATTERN
 
-
 DEFAULT_READ_WAIT_MS = 60_000
 MAX_READ_WAIT_MS = 3_600_000
 DEFAULT_EXEC_WAIT_MS = 30_000

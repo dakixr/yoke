@@ -3,10 +3,10 @@ from __future__ import annotations
 from typing import Any, cast
 
 from yoke.agent.models import Message
-from yoke.ai.providers.base import Provider
+from yoke.ai.providers.base import ProviderDefaults
 
 
-class StaticProvider(Provider):
+class StaticProvider(ProviderDefaults):
     def __init__(self, message: Message) -> None:
         self.message = message
         self.calls: list[list[Message]] = []

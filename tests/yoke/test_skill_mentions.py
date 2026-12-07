@@ -7,10 +7,10 @@ from yoke.agent.models import Message
 from yoke.agent.skills.mentions import extract_skill_mentions
 from yoke.agent.skills.models import SkillSpec
 from yoke.agent.skills.registry import SkillRegistry
-from yoke.ai.providers.base import Provider
+from yoke.ai.providers.base import ProviderDefaults
 
 
-class _CaptureProvider(Provider):
+class _CaptureProvider(ProviderDefaults):
     def __init__(self) -> None:
         self.requests: list[list[Message]] = []
 

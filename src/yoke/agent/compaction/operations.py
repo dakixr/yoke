@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import TypeGuard
 
 from yoke.agent.compaction.core import (
     CompactionPreparation,
@@ -31,14 +31,12 @@ class ForcedCompaction:
 
 
 def force_compact_agent(
-    agent: object,
+    agent: RuntimeAgent,
     messages: list[Message],
     *,
     conversation_entries: Sequence[ConversationEntry] | None = None,
 ) -> ForcedCompaction | None:
     """Force a compaction turn and return updated structured state."""
-    if not isinstance(agent, RuntimeAgent):
-        return None
     context_manager = agent.context_manager
     context = context_manager.initialize(
         "/compact",
@@ -69,27 +67,25 @@ def force_compact_agent(
 
 
 def estimate_agent_context_usage(
-    agent: object,
+    agent: RuntimeAgent,
     prompt: str,
     messages: list[Message],
     *,
     conversation_entries: Sequence[ConversationEntry] | None = None,
     take_entry_ownership: bool = False,
-) -> dict[str, Any] | None:
+) -> dict[str, object] | None:
     """Estimate current prompt context usage against provider budget."""
-    if not isinstance(agent, RuntimeAgent) and not hasattr(agent, "context_manager"):
+    context_manager = agent.context_manager
+    max_total_tokens = context_manager.max_total_tokens
+    if max_total_tokens is None or max_total_tokens <= 0:
         return None
-    context_manager = getattr(agent, "context_manager", None)
-    if context_manager is None:
-        return None
-    max_total_tokens = getattr(context_manager, "max_total_tokens", None)
-    if not isinstance(max_total_tokens, int) or max_total_tokens <= 0:
-        return None
-    available_skills = cast(
-        Sequence[object] | None, getattr(agent, "available_skills", None)
-    )
-    active_skills = cast(Sequence[object] | None, getattr(agent, "active_skills", None))
-    if take_entry_ownership and isinstance(conversation_entries, list):
+    available_skills = agent.available_skills
+    active_skills = agent.active_skills
+    if (
+        take_entry_ownership
+        and conversation_entries is not None
+        and _is_entry_list(conversation_entries)
+    ):
         context = context_manager.initialize_owned(
             prompt,
             conversation_entries,
@@ -109,7 +105,7 @@ def estimate_agent_context_usage(
     estimate = context_manager.estimate_tokens(
         messages_for_provider_capabilities(
             context_manager.messages_for_provider(context),
-            getattr(agent, "provider", None),
+            agent.provider,
         )
     )
     accounting = effective_usage_accounting(
@@ -122,7 +118,7 @@ def estimate_agent_context_usage(
         100,
         max(0, round((accounting.input_tokens / max_total_tokens) * 100)),
     )
-    payload = {
+    payload: dict[str, object] = {
         "input_tokens": accounting.input_tokens,
         "max_total_tokens": max_total_tokens,
         "usage_percent": usage_percent,
@@ -138,6 +134,12 @@ def estimate_agent_context_usage(
     if accounting.reasoning_tokens is not None:
         payload["reasoning_tokens"] = accounting.reasoning_tokens
     return payload
+
+
+def _is_entry_list(
+    entries: Sequence[ConversationEntry],
+) -> TypeGuard[list[ConversationEntry]]:
+    return isinstance(entries, list)
 
 
 def _latest_entry_usage(

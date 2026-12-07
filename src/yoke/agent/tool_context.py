@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from yoke.agent.models import ConversationEntry
-from yoke.agent.models import Message
-from yoke.agent.models import MessageImageURLContentPart
-from yoke.agent.models import MessageLocalImageContentPart
-
+from yoke.agent.models import (
+    ConversationEntry,
+    Message,
+    MessageImageURLContentPart,
+    MessageLocalImageContentPart,
+)
 
 TOOL_CONTEXT_TOOL_NAMES = frozenset({"attach_image", "image_generation"})
 

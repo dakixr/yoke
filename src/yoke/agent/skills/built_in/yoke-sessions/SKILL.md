@@ -59,8 +59,7 @@ the response starts at the earliest retained output and may repeat text.
 Input waits default to 250 ms and accept 0 through 5,000 ms. Poll with
 `process_read`, not empty input. Inspect `exit_code` even when a read succeeds.
 
-For cursor behavior, paging errors, and migration from `exec_command`,
-`exec_python`, `write_stdin`, `process_io`, and `yield_time_ms`, read the
+For cursor behavior, paging errors, and wait limits, read the
 [shared process reference](../../../../docs/process-tools.md).
 
 ## Create a session

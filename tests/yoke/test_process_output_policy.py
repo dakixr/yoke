@@ -2,27 +2,31 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from yoke.agent.tools.command_process import CommandProcessManager
-from yoke.agent.tools.command_process.admission import allocate_session_id
+from yoke.agent.tool_result_projection_command import project_command_result
+from yoke.agent.tools.command_process import (
+    CommandProcessManager,
+    CommandProcessSnapshot,
+)
 from yoke.agent.tools.command_process import output as output_module
+from yoke.agent.tools.command_process.admission import allocate_session_id
 from yoke.agent.tools.command_process.output import (
     CompletedCommandProcess,
     RetainedProcessOutput,
     command_decoder,
 )
-from yoke.agent.tools.command_process import CommandProcessSnapshot
-from yoke.agent.tools.processes.cursor import decode_cursor
-from yoke.agent.tools.processes.cursor import encode_cursor
-from yoke.agent.tools.processes.cursor import ProcessPosition
+from yoke.agent.tools.processes.cursor import (
+    ProcessPosition,
+    decode_cursor,
+    encode_cursor,
+)
 from yoke.agent.tools.processes.models import ProcessCursor, ProcessReadRequest
 from yoke.agent.tools.processes.observation import page, read_processes
-from yoke.agent.tool_result_projection_command import project_command_result
 
 
 def retain(manager, root: Path, output: RetainedProcessOutput, session: int = 1234):
@@ -33,7 +37,7 @@ def retain(manager, root: Path, output: RetainedProcessOutput, session: int = 12
         cwd=root,
         tty=False,
         status="exited",
-        started_at=datetime.now(timezone.utc),
+        started_at=datetime.now(UTC),
         elapsed_seconds=0,
         exit_code=0,
         output_tail=output.tail(),
@@ -175,11 +179,14 @@ def test_total_batch_budget_is_shared_without_starving_later_sessions(tmp_path):
             ),
         )
         assert result["reason"] == "completed"
-        assert sum(len(item["output"].encode()) for item in result["items"]) == 1024
-        assert all(
-            item["has_more_output"] and len(item["output"].encode()) == 64
-            for item in result["items"]
-        )
+        outputs: list[str] = []
+        for item in result["items"]:
+            match item:
+                case {"ok": True, "has_more_output": True, "output": str(output)}:
+                    outputs.append(output)
+                case _:
+                    pytest.fail(f"expected a truncated page, got {item}")
+        assert [len(output.encode()) for output in outputs] == [64] * 16
     finally:
         manager.close()
 

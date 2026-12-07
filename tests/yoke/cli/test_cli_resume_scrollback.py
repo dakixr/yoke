@@ -1,25 +1,24 @@
 from __future__ import annotations
 
-# ruff: noqa: ANN002, ANN003, ANN401, D100, D103, S101
-
-
 from yoke.agent.conversation import render_memory_message
-from yoke.agent.models import Message, ToolCall, ToolFunction
+from yoke.agent.models import (
+    ConversationEntry,
+    MemorySnapshot,
+    Message,
+    ToolCall,
+    ToolFunction,
+)
+from yoke.agent.session_tree import (
+    ConversationProjection,
+    ScrollbackProjection,
+    SessionTree,
+)
 from yoke.cli.render import build_console, print_session_scrollback
+from yoke.session.interrupt import active_branch_entries
+from yoke.session.repository import SessionRecord
 
 from .support import CaptureStream
 from .terminal_daemon_support import terminal as terminal
-
-from yoke.agent.models import ConversationEntry
-from yoke.agent.models import MemorySnapshot
-from yoke.agent.session_tree import (
-    SessionTree,
-    ConversationProjection,
-    ScrollbackProjection,
-)
-from yoke.session.repository import SessionTreeIndex
-
-from yoke.session.repository import SessionRecord
 
 RESUME_SCROLLBACK_MESSAGE_LIMIT = 400
 
@@ -227,9 +226,12 @@ def test_resume_recovers_checkpoint_bypassed_by_active_leaf() -> None:
         leaf_id=tail.id,
     )
 
-    active = SessionTreeIndex(
-        record.conversation_entries, record.leaf_id
-    ).active_entries()
+    active = [
+        entry.model_copy(deep=True)
+        for entry in active_branch_entries(
+            record.conversation_entries, leaf_id=record.leaf_id
+        )
+    ]
     tree = SessionTree.restore(active, leaf_id=record.leaf_id)
     projection = tree.project(ConversationProjection())
     scrollback = tree.project(

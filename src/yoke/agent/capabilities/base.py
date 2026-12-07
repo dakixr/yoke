@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from abc import ABC
-from abc import abstractmethod
+from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass
 
 from yoke.agent.models import Message
 from yoke.agent.tools.base import LocalTool
-from yoke.agent.tools.context import ToolRegistrationContext
-from yoke.agent.tools.context import ToolRuntimeContext
+from yoke.agent.tools.context import ToolRegistrationContext, ToolRuntimeContext
 
 
 @dataclass(slots=True, frozen=True)
@@ -71,10 +69,13 @@ class BaseCapability(ABC):
         return ()
 
     def _validated_capability_id(self) -> str:
-        capability_id = getattr(self, "capability_id", None)
-        if not isinstance(capability_id, str) or not capability_id.strip():
+        try:
+            capability_id = self.capability_id.strip()
+        except AttributeError:
+            capability_id = ""
+        if not capability_id:
             raise ValueError("Capability classes must define capability_id.")
-        return capability_id.strip()
+        return capability_id
 
     def _bind_runtime_context(
         self,

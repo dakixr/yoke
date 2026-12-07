@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, Union
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from yoke.agent.tools.read import ReadTool
-from yoke.mcp_server.results.batch import minimum_budget
-from yoke.mcp_server.search import MCPFdTool, MCPRipgrepTool
+from yoke.mcp_server.results.store import minimum_budget
+from yoke.mcp_server.tools import MCPFdTool, MCPRipgrepTool
 
 
 class Request(BaseModel):
@@ -33,10 +33,11 @@ class FindItem(Request):
     arguments: MCPFdTool
 
 
+BatchItem = Annotated[ReadItem | SearchItem | FindItem, Field(discriminator="tool")]
+
+
 class BatchRead(Request):
-    items: list[
-        Annotated[Union[ReadItem, SearchItem, FindItem], Field(discriminator="tool")]
-    ] = Field(min_length=1, max_length=16)
+    items: list[BatchItem] = Field(min_length=1, max_length=16)
     max_concurrency: int = Field(default=4, ge=1, le=4)
     deadline_ms: int = Field(default=30000, ge=1, le=30000)
     max_output_tokens: int = Field(default=8000, ge=512, le=16000)
@@ -75,7 +76,7 @@ class Inspect(Request):
 class DownstreamCall(Request):
     server: str
     tool: str
-    arguments: dict[str, Any] = Field(default_factory=dict)
+    arguments: dict[str, object] = Field(default_factory=dict)
     schema_hash: str | None = None
     fields: list[str] | None = Field(default=None, max_length=32)
     max_output_tokens: int = Field(default=8000, ge=512, le=16000)

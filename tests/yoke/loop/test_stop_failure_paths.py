@@ -5,21 +5,24 @@ the user pressing stop; providers and tools block on events so the stop lands
 at a known point without sleeps.
 """
 
-# ruff: noqa: D101, D102, D103, S101
 from __future__ import annotations
 
 import threading
 import time
 from pathlib import Path
-from typing import Any
-
+from typing import Any, override
 
 from yoke.agent.compaction import COMPACTION_SUMMARY_PROMPT
 from yoke.agent.context import CompactionPolicy, ContextManager
 from yoke.agent.loop import AgentResult, AgentStoppedError, RuntimeAgent
 from yoke.agent.models import Message, ToolCall, ToolFunction
 from yoke.agent.tools import LocalTool
-from yoke.ai.providers.base import Provider, ProviderCancelledError, ProviderError
+from yoke.ai.providers.base import (
+    Provider,
+    ProviderCancelledError,
+    ProviderDefaults,
+    ProviderError,
+)
 
 
 class Run:
@@ -37,7 +40,7 @@ class Run:
     def _run(self, agent: RuntimeAgent, prompt: str, stop: threading.Event) -> None:
         try:
             self.result = agent.run(prompt, stop_requested=stop.is_set)
-        except BaseException as exc:  # noqa: BLE001 - the test inspects it
+        except BaseException as exc:
             self.error = exc
         finally:
             self.finished_at = time.monotonic()
@@ -66,7 +69,7 @@ def _overflowing_agent(provider: Provider) -> RuntimeAgent:
     )
 
 
-class OverflowThenBlockingCompaction(Provider):
+class OverflowThenBlockingCompaction(ProviderDefaults):
     """Overflow once, then block the compaction summary until released."""
 
     supports_image_inputs = True
@@ -145,6 +148,7 @@ class HangingTool(LocalTool):
     description = "Block without honoring cancellation."
     execute_in_process = True
 
+    @override
     def execute(self) -> dict[str, object]:
         started, release = self._context["started"], self._context["release"]
         assert isinstance(started, threading.Event)
@@ -154,7 +158,7 @@ class HangingTool(LocalTool):
         return {"ok": True, "late": "result from a retired tool"}
 
 
-class ToolThenAnswer(Provider):
+class ToolThenAnswer(ProviderDefaults):
     supports_image_inputs = True
 
     def __init__(self) -> None:

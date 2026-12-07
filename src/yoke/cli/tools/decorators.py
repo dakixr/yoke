@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import inspect
+import types
 from collections.abc import Callable
-from typing import Any
-from typing import cast
-from typing import overload
+from typing import Any, cast, overload, override
 
 from pydantic import create_model
 
@@ -51,9 +50,8 @@ FunctionToolFunc = Callable[..., dict[str, object]]
 
 def _callable_name(value: Callable[..., object]) -> str:
     """Return a stable display name for a callable."""
-    name = getattr(value, "__name__", None)
-    if isinstance(name, str) and name:
-        return name
+    if isinstance(value, (types.FunctionType, type)) and value.__name__:
+        return value.__name__
     return value.__class__.__name__
 
 
@@ -111,9 +109,9 @@ def function_tool(
         )
 
         def execute(self: LocalTool) -> dict[str, object]:
-            result = tool_func(
-                **{param: getattr(self, param) for param in parameter_names}
-            )
+            # Iterating a pydantic model yields its field values unconverted.
+            values = dict(self)
+            result = tool_func(**{param: values[param] for param in parameter_names})
             if not isinstance(result, dict):
                 raise TypeError(
                     f"@function_tool function {function_name!r} must "
@@ -125,12 +123,14 @@ def function_tool(
             name = tool_name
             description = tool_description
 
+            @override
             def execute(self) -> dict[str, object]:
                 return execute(self)
 
         tool_model = create_model(
             class_name,
             __base__=_FunctionToolBase,
+            # create_model's **kwargs also covers its typed dunder parameters.
             **cast(dict[str, Any], field_definitions),
         )
         typed_model = cast(Any, tool_model)

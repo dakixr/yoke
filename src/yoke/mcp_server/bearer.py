@@ -6,10 +6,7 @@ import hmac
 from typing import TYPE_CHECKING
 
 from starlette.responses import JSONResponse
-from starlette.types import ASGIApp
-from starlette.types import Receive
-from starlette.types import Scope
-from starlette.types import Send
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 if TYPE_CHECKING:
     from yoke.mcp_server.auth import SingleUserOAuthProvider

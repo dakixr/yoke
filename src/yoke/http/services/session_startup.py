@@ -7,11 +7,11 @@ from pathlib import Path
 
 from yoke.agent.provider_selection import capture_provider_session_state
 from yoke.cli.config import CLIArgs
-from yoke.cli.providers.state import apply_session_defaults_to_args
 from yoke.cli.config.runtime import (
     build_cli_agent_from_args,
     format_tool_discovery_message,
 )
+from yoke.cli.providers.state import apply_session_defaults_to_args
 from yoke.environment import execution_environment, project_environment
 from yoke.http.models.session import SessionCreateRequest, SessionStartupReport
 from yoke.http.runtime.ownership import close_owned_agent
@@ -73,7 +73,7 @@ class SessionStartup:
                 built = build_cli_agent_from_args(args, recover_model=True)
                 built.startup_warning = f"{exc} Falling back to an available provider."
         try:
-            state = capture_provider_session_state(built.agent)
+            state = capture_provider_session_state(built.agent.provider)
             record = self.store.load(session_id)
             assert record is not None
             active_skills = [*record.active_skills, *built.agent.active_skills]

@@ -2,25 +2,24 @@
 
 from __future__ import annotations
 
-# ruff: noqa: S603
-
 import json
 import re
 import subprocess
 import threading
 from pathlib import Path
-from typing import Literal
+from typing import Literal, override
 
 from pydantic import ConfigDict, Field, model_validator
 
 from yoke.agent.tools.base import WorkspaceTool
-from yoke.agent.tools.search_common import bound_text
-from yoke.agent.tools.search_common import add_option
-from yoke.agent.tools.search_common import find_search_binary
-from yoke.agent.tools.search_common import path_detail
-from yoke.agent.tools.search_common import run_search_process
-from yoke.agent.tools.search_common import split_nul_paths
-
+from yoke.agent.tools.search_common import (
+    add_option,
+    bound_text,
+    find_search_binary,
+    path_detail,
+    run_search_process,
+    split_nul_paths,
+)
 
 FdType = Literal[
     "file",
@@ -134,6 +133,7 @@ class FdTool(WorkspaceTool):
                 raise ValueError(f"Invalid filter_pattern regex: {exc}") from exc
         return self
 
+    @override
     def execute(self) -> dict[str, object]:
         return self.run(cancel=None, capture_limit=4 * 1024 * 1024)
 
@@ -172,13 +172,12 @@ class FdTool(WorkspaceTool):
             )
         except subprocess.TimeoutExpired:
             return self._error("fd timed out after 20 seconds")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - tool failures are returned to the model as error results
             return self._error(str(exc))
 
         return self._render_output(
             completed.stdout,
             completed.stderr,
-            command,
             completed.returncode,
         )
 
@@ -276,7 +275,6 @@ class FdTool(WorkspaceTool):
         self,
         stdout: str,
         stderr: str,
-        command: list[str],
         exit_code: int,
     ) -> dict[str, object]:
         if exit_code not in {0, 1}:
@@ -299,10 +297,7 @@ class FdTool(WorkspaceTool):
         if self.sort == "path":
             items.sort()
         if self.limit is not None:
-            if self.take == "last":
-                items = items[-self.limit :]
-            else:
-                items = items[: self.limit]
+            items = items[-self.limit :] if self.take == "last" else items[: self.limit]
 
         shaped: list[object]
         if self.details:

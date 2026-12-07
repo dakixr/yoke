@@ -2,22 +2,24 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 import io
+from collections.abc import Callable
 
 import pytest
 from rich.console import Console
 
-from yoke.cli.render import print_agent_output
-from yoke.cli.render import print_error
-from yoke.cli.render import print_scrollback_agent
-from yoke.cli.render import print_scrollback_divider
-from yoke.cli.render import print_scrollback_error
-from yoke.cli.render import print_scrollback_notice
-from yoke.cli.render import print_scrollback_tool
-from yoke.cli.render import print_scrollback_user
-from yoke.cli.render import print_scrollback_warning
-from yoke.cli.render import print_user_prompt
+from yoke.cli.render import (
+    print_agent_output,
+    print_error,
+    print_scrollback_agent,
+    print_scrollback_divider,
+    print_scrollback_error,
+    print_scrollback_notice,
+    print_scrollback_tool,
+    print_scrollback_user,
+    print_scrollback_warning,
+    print_user_prompt,
+)
 
 
 @pytest.mark.parametrize("terminal", [False, True])

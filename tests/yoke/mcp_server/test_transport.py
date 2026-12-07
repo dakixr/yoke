@@ -5,18 +5,17 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
-from io import BytesIO
 import json
+from io import BytesIO
 from pathlib import Path
-from urllib.parse import parse_qs
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import httpx2
 from mcp.types import ImageContent
 from PIL import Image
 
-from yoke.mcp_server.config import MCPServerConfig
 from yoke.mcp_server.auth import SingleUserOAuthProvider
+from yoke.mcp_server.config import MCPServerConfig
 from yoke.mcp_server.server import create_service
 
 from .helpers import http_client
@@ -51,28 +50,30 @@ def test_streamable_http_uses_sse_by_default(tmp_path: Path) -> None:
     async def scenario() -> None:
         service = create_service(MCPServerConfig(root=tmp_path))
         transport = httpx2.ASGITransport(app=service.app)
-        async with service.server.session_manager.run():
-            async with httpx2.AsyncClient(
+        async with (
+            service.server.session_manager.run(),
+            httpx2.AsyncClient(
                 transport=transport,
                 base_url="http://localhost",
                 headers={
                     "Host": "localhost",
                     "Accept": "application/json, text/event-stream",
                 },
-            ) as client:
-                response = await client.post(
-                    "/mcp",
-                    json={
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "method": "initialize",
-                        "params": {
-                            "protocolVersion": "2025-11-25",
-                            "capabilities": {},
-                            "clientInfo": {"name": "test", "version": "1"},
-                        },
+            ) as client,
+        ):
+            response = await client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "clientInfo": {"name": "test", "version": "1"},
                     },
-                )
+                },
+            )
 
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/event-stream")
@@ -84,25 +85,27 @@ def test_streamable_http_can_opt_into_json_response(tmp_path: Path) -> None:
     async def scenario() -> None:
         service = create_service(MCPServerConfig(root=tmp_path, json_response=True))
         transport = httpx2.ASGITransport(app=service.app)
-        async with service.server.session_manager.run():
-            async with httpx2.AsyncClient(
+        async with (
+            service.server.session_manager.run(),
+            httpx2.AsyncClient(
                 transport=transport,
                 base_url="http://localhost",
                 headers={"Host": "localhost", "Accept": "application/json"},
-            ) as client:
-                response = await client.post(
-                    "/mcp",
-                    json={
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "method": "initialize",
-                        "params": {
-                            "protocolVersion": "2025-11-25",
-                            "capabilities": {},
-                            "clientInfo": {"name": "test", "version": "1"},
-                        },
+            ) as client,
+        ):
+            response = await client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "clientInfo": {"name": "test", "version": "1"},
                     },
-                )
+                },
+            )
 
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("application/json")
@@ -114,14 +117,16 @@ def test_transport_rejects_unapproved_host_header(tmp_path: Path) -> None:
     async def scenario() -> None:
         service = create_service(MCPServerConfig(root=tmp_path))
         transport = httpx2.ASGITransport(app=service.app)
-        async with service.server.session_manager.run():
-            async with httpx2.AsyncClient(
+        async with (
+            service.server.session_manager.run(),
+            httpx2.AsyncClient(
                 transport=transport,
                 base_url="http://attacker.example",
                 headers={"Host": "attacker.example"},
-            ) as client:
-                response = await client.post("/mcp", json={})
-                assert response.status_code == 421
+            ) as client,
+        ):
+            response = await client.post("/mcp", json={})
+            assert response.status_code == 421
 
     asyncio.run(scenario())
 
@@ -284,16 +289,18 @@ def test_native_image_survives_streamable_http_transport(tmp_path: Path) -> None
 
     async def scenario() -> None:
         service = create_service(MCPServerConfig(root=tmp_path))
-        async with service.server.session_manager.run():
-            async with http_client(service) as client:
-                result = await client.call_tool("view_image", {"path": "transport.png"})
-                assert result.is_error is False
-                assert result.structured_content is None
-                assert len(result.content) == 1
-                content = result.content[0]
-                assert isinstance(content, ImageContent)
-                assert content.mime_type == "image/png"
-                assert base64.b64decode(content.data, validate=True) == expected
+        async with (
+            service.server.session_manager.run(),
+            http_client(service) as client,
+        ):
+            result = await client.call_tool("view_image", {"path": "transport.png"})
+            assert result.is_error is False
+            assert result.structured_content is None
+            assert len(result.content) == 1
+            content = result.content[0]
+            assert isinstance(content, ImageContent)
+            assert content.mime_type == "image/png"
+            assert base64.b64decode(content.data, validate=True) == expected
 
     asyncio.run(scenario())
 
@@ -309,22 +316,24 @@ def test_oauth_registration_rejects_unapproved_redirect_host(tmp_path: Path) -> 
             )
         )
         transport = httpx2.ASGITransport(app=service.app)
-        async with service.server.session_manager.run():
-            async with httpx2.AsyncClient(
+        async with (
+            service.server.session_manager.run(),
+            httpx2.AsyncClient(
                 transport=transport,
                 base_url="http://localhost",
                 headers={"Host": "localhost"},
-            ) as client:
-                registration = await client.post(
-                    "/register",
-                    json={
-                        "client_name": "Attacker",
-                        "redirect_uris": ["https://attacker.example/callback"],
-                        "token_endpoint_auth_method": "none",
-                    },
-                )
-                assert registration.status_code == 400
-                assert registration.json()["error"] == "invalid_redirect_uri"
+            ) as client,
+        ):
+            registration = await client.post(
+                "/register",
+                json={
+                    "client_name": "Attacker",
+                    "redirect_uris": ["https://attacker.example/callback"],
+                    "token_endpoint_auth_method": "none",
+                },
+            )
+            assert registration.status_code == 400
+            assert registration.json()["error"] == "invalid_redirect_uri"
 
     asyncio.run(scenario())
 
@@ -374,57 +383,59 @@ def test_oauth_consent_locks_out_repeated_wrong_passwords(tmp_path: Path) -> Non
             )
         )
         transport = httpx2.ASGITransport(app=service.app)
-        async with service.server.session_manager.run():
-            async with httpx2.AsyncClient(
+        async with (
+            service.server.session_manager.run(),
+            httpx2.AsyncClient(
                 transport=transport,
                 base_url="http://localhost",
                 headers={"Host": "localhost"},
                 follow_redirects=False,
-            ) as client:
-                registration = await client.post(
-                    "/register",
-                    json={
-                        "client_name": "ChatGPT test",
-                        "redirect_uris": ["http://localhost/callback"],
-                        "token_endpoint_auth_method": "none",
-                        "grant_types": ["authorization_code", "refresh_token"],
-                        "response_types": ["code"],
-                    },
-                )
-                client_id = registration.json()["client_id"]
-                challenge = (
-                    base64.urlsafe_b64encode(hashlib.sha256(b"v" * 64).digest())
-                    .decode()
-                    .rstrip("=")
-                )
-                authorization = await client.get(
-                    "/authorize",
-                    params={
-                        "client_id": client_id,
-                        "redirect_uri": "http://localhost/callback",
-                        "response_type": "code",
-                        "code_challenge": challenge,
-                        "code_challenge_method": "S256",
-                        "scope": "yoke",
-                        "state": "state-value",
-                        "resource": "http://localhost/mcp",
-                    },
-                )
-                consent_url = authorization.headers["location"]
-                request_id = parse_qs(urlparse(consent_url).query)["request_id"][0]
-                for _ in range(3):
-                    rejected = await client.post(
-                        "/oauth/consent",
-                        data={"request_id": request_id, "password": "wrong"},
-                    )
-                    assert rejected.status_code == 401
-                # Even the correct password is refused while locked out.
-                locked = await client.post(
+            ) as client,
+        ):
+            registration = await client.post(
+                "/register",
+                json={
+                    "client_name": "ChatGPT test",
+                    "redirect_uris": ["http://localhost/callback"],
+                    "token_endpoint_auth_method": "none",
+                    "grant_types": ["authorization_code", "refresh_token"],
+                    "response_types": ["code"],
+                },
+            )
+            client_id = registration.json()["client_id"]
+            challenge = (
+                base64.urlsafe_b64encode(hashlib.sha256(b"v" * 64).digest())
+                .decode()
+                .rstrip("=")
+            )
+            authorization = await client.get(
+                "/authorize",
+                params={
+                    "client_id": client_id,
+                    "redirect_uri": "http://localhost/callback",
+                    "response_type": "code",
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                    "scope": "yoke",
+                    "state": "state-value",
+                    "resource": "http://localhost/mcp",
+                },
+            )
+            consent_url = authorization.headers["location"]
+            request_id = parse_qs(urlparse(consent_url).query)["request_id"][0]
+            for _ in range(3):
+                rejected = await client.post(
                     "/oauth/consent",
-                    data={"request_id": request_id, "password": "authorize-me"},
+                    data={"request_id": request_id, "password": "wrong"},
                 )
-                assert locked.status_code == 429
-                assert int(locked.headers["Retry-After"]) > 0
+                assert rejected.status_code == 401
+            # Even the correct password is refused while locked out.
+            locked = await client.post(
+                "/oauth/consent",
+                data={"request_id": request_id, "password": "authorize-me"},
+            )
+            assert locked.status_code == 429
+            assert int(locked.headers["Retry-After"]) > 0
 
     asyncio.run(scenario())
 

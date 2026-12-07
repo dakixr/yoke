@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from collections.abc import AsyncGenerator
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
+from yoke.daemon.app_state import daemon_state
 from yoke.daemon.build import build_id, protocol_version
 from yoke.daemon.lifecycle import DaemonLifecycle, Draining, ExitReason, phase_name
 from yoke.http.auth import require_auth
@@ -21,8 +23,8 @@ from yoke.http.models.daemon import (
     DaemonStatusData,
     DaemonStatusResponse,
     DaemonStopRequest,
-    LeaseInfo,
     DaemonWorkInfo,
+    LeaseInfo,
 )
 
 router = APIRouter(dependencies=[Depends(require_auth)])
@@ -31,7 +33,7 @@ LEASE_HEARTBEAT_SECONDS = 15.0
 
 
 def lifecycle_of(request: Request) -> DaemonLifecycle:
-    lifecycle = getattr(request.app.state, "daemon", None)
+    lifecycle = daemon_state(request).lifecycle
     if lifecycle is None:
         raise ApiError(404, "daemon_mode_required", "Run `yoke serve --daemon`.")
     return lifecycle
@@ -50,8 +52,8 @@ async def daemon_status(request: Request) -> DaemonStatusResponse:
             database_path=str(
                 request.app.state.session_service.store.database.path.resolve()
             ),
-            socket=request.app.state.daemon_socket,
-            port=getattr(request.app.state, "daemon_port", None),
+            socket=daemon_state(request).socket,
+            port=daemon_state(request).port,
             idle_exit=lifecycle.idle_exit,
             busy=work.busy,
             phase=phase_name(phase),
@@ -137,9 +139,9 @@ async def daemon_lease(
     )
 
 
-async def _lease_stream(  # noqa: ANN202
+async def _lease_stream(
     lifecycle: DaemonLifecycle, client: str, pid: int | None
-):
+) -> AsyncGenerator[str]:
     # Opened inside the body so the generator's finally always closes it.
     lease = lifecycle.open_lease(client, pid)
     try:

@@ -83,11 +83,9 @@ def _usage_matches_model(
         _normalize_identity(usage.provider_name) != expected_provider
     ):
         return False
-    if expected_model is not None and (
-        _normalize_identity(usage.model_id) != expected_model
-    ):
-        return False
-    return True
+    return expected_model is None or (
+        _normalize_identity(usage.model_id) == expected_model
+    )
 
 
 def _normalize_identity(value: str | None) -> str | None:

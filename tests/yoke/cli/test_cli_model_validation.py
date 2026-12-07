@@ -1,7 +1,5 @@
 """Model validation must never damage an existing default or tool policy."""
 
-# ruff: noqa: D103, S101
-
 from pathlib import Path
 
 import pytest

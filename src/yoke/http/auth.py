@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import secrets
 
-from fastapi import HTTPException
-from fastapi import Request
-from fastapi import status
+from fastapi import HTTPException, Request, status
+
+from yoke.daemon.app_state import daemon_state
 
 
 def require_auth(request: Request) -> None:
@@ -35,7 +35,7 @@ def via_daemon_socket(request: Request) -> bool:
     has a port. The listener itself drops connections from other uids
     (``yoke.daemon.peer``), so arrival here is the credential.
     """
-    socket_path = getattr(request.app.state, "daemon_socket", None)
+    socket_path = daemon_state(request).socket
     server = request.scope.get("server")
     return (
         socket_path is not None

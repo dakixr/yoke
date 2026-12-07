@@ -8,7 +8,6 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-
 DATABASE_FILE_NAME = "yoke.db"
 
 

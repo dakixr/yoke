@@ -2,17 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-
 from yoke.agent.compaction.types import (
     COMPACTION_SUMMARY_PROMPT,
     DEFAULT_HANDOFF_TARGET_TOKENS,
     TOKEN_WIDTH_GUESS,
     CompactionPreparation,
 )
-from yoke.agent.conversation import parse_memory_message
-from yoke.agent.models import Message, MessageContentPart, MessageTextContentPart
-
+from yoke.agent.models import Message
 
 USER_MESSAGE_TRUNCATION_SUFFIX = (
     "\n\n[Earlier part of this user message was truncated during context compaction.]"
@@ -78,22 +74,6 @@ def truncate_text(text: str, *, limit: int) -> str:
     return normalized[: limit - 3].rstrip() + "..."
 
 
-def is_real_user_message(message: Message) -> bool:
-    """Return True if the message is a real user message (not a summary)."""
-    if message.role != "user":
-        return False
-    plain_text = message.plain_text_content
-    return not plain_text or parse_memory_safe(plain_text) is None
-
-
-def parse_memory_safe(content: str) -> str | None:
-    """Parse a memory message, returning None if parsing fails."""
-    try:
-        return parse_memory_message(content)
-    except Exception:
-        return None
-
-
 def truncate_message_to_token_budget(
     message: Message,
     *,
@@ -112,27 +92,3 @@ def truncate_message_to_token_budget(
     if usable <= 0:
         return None
     return Message.user(text_content[-usable:].lstrip() + suffix)
-
-
-def truncate_structured_user_content(
-    content: Sequence[MessageContentPart],
-    *,
-    usable: int,
-    suffix: str,
-) -> list[MessageContentPart]:
-    """Truncate only the text parts of structured user content."""
-
-    remaining = usable
-    kept: list[MessageContentPart] = []
-    for part in reversed(content):
-        if isinstance(part, MessageTextContentPart):
-            if remaining <= 0:
-                continue
-            snippet = part.text[-remaining:].lstrip()
-            if snippet:
-                kept.append(MessageTextContentPart(text=snippet + suffix))
-                remaining = 0
-            continue
-        kept.append(part.model_copy(deep=True))
-    kept.reverse()
-    return kept

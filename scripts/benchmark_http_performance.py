@@ -3,24 +3,25 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
-from datetime import UTC
-from datetime import datetime
 import json
-from pathlib import Path
 import shutil
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
-from benchmark_http_performance_support import ServerProcess
-from benchmark_http_performance_support import Timing
-from benchmark_http_performance_support import _append_session_entry
-from benchmark_http_performance_support import _json_request
-from benchmark_http_performance_support import _request
-from benchmark_http_performance_support import build_fixture
+from benchmark_http_performance_support import (
+    ServerProcess,
+    Timing,
+    _append_session_entry,
+    _json_request,
+    _request,
+    build_fixture,
+)
 
 
 def benchmark_server(session_dir: Path, fixture: dict[str, Any]) -> dict[str, Any]:

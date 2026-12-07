@@ -1,16 +1,24 @@
 """Cross-provider regressions for transport retries and isolated request state."""
 
-# ruff: noqa: S101
 from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from pathlib import Path
+from typing import override
 
 import httpx
 import pytest
 
+from tests.yoke.ai.providers.transport_support import (
+    HTTP_KINDS,
+    _provider,
+    _response,
+)
+from tests.yoke.ai.providers.transport_support import (
+    _credentials as _credentials,
+)
 from yoke.agent.models import Message
 from yoke.ai.providers.base import (
     ProviderError,
@@ -23,18 +31,12 @@ from yoke.ai.providers.http_retry import (
     should_retry_request_error,
 )
 
-from tests.yoke.ai.providers.transport_support import (
-    HTTP_KINDS,
-    _provider,
-    _response,
-    _credentials as _credentials,
-)
-
 
 class _TimeoutStream(httpx.SyncByteStream):
     def __init__(self, prefix: bytes) -> None:
         self.prefix = prefix
 
+    @override
     def __iter__(self) -> Iterator[bytes]:
         if self.prefix:
             yield self.prefix
@@ -84,7 +86,9 @@ def test_timeout_replay_requires_no_response_bytes(
                     provider.complete([Message.user("hello")], [])
                 assert attempts == 1
             elif failure in ("partial-line", "output"):
-                with pytest.raises(ProviderError, match="(interrupted|response bytes)"):
+                with pytest.raises(
+                    ProviderError, match=r"(interrupted|response bytes)"
+                ):
                     provider.complete([Message.user("hello")], [])
                 assert attempts == 1
             else:

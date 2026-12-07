@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import cast
+from typing import cast, override
 
 import httpx
 
@@ -170,12 +170,14 @@ class StreamProgress(httpx.SyncByteStream):
         self._stream = cast(httpx.SyncByteStream, response.stream)
         response.stream = self
 
+    @override
     def __iter__(self) -> Iterator[bytes]:
         for chunk in self._stream:
             if chunk:
                 self.started = True
             yield chunk
 
+    @override
     def close(self) -> None:
         """Forward stream closure to the underlying HTTP transport."""
         self._stream.close()
@@ -202,7 +204,10 @@ def post_response(
 
 
 def response_error(
-    response: httpx.Response, *, prefix: str = "Provider"
+    response: httpx.Response,
+    *,
+    prefix: str = "Provider",
+    exhausted_attempts: int | None = None,
 ) -> ProviderError | None:
     """Translate an unsuccessful HTTP response without deciding whether to retry."""
     from yoke.ai.providers.base import ProviderRateLimitError, ProviderServerError
@@ -210,14 +215,20 @@ def response_error(
     if not response.is_error:
         return None
     detail = error_detail(response)
+    exhausted = (
+        f"{prefix} request failed after {exhausted_attempts} attempts: {detail}"
+        if exhausted_attempts is not None
+        else None
+    )
     if response.status_code == 429:
         return ProviderRateLimitError(
-            f"{prefix} request was rate limited: {detail}",
+            exhausted or f"{prefix} request was rate limited: {detail}",
             retry_after_seconds=retry_after_seconds(response),
         )
     if retryable_status(response.status_code):
         return ProviderServerError(
-            f"{prefix} server error: {detail}", status_code=response.status_code
+            exhausted or f"{prefix} server error: {detail}",
+            status_code=response.status_code,
         )
     return ProviderError(
         f"{prefix} request failed: {detail}", status_code=response.status_code
@@ -237,54 +248,72 @@ class HTTPRetryPolicy:
     read_timeout_fail_fast: bool = False
     check_timeout_cancel: bool = True
     timeout_as_request_error: bool = False
+    retry_request_errors: bool = True
+    cap_retry_after: bool = True
+    emit_retry_events: bool = True
     reset_client: Callable[[], None] | None = None
 
     def classify(
         self, error: Exception, attempt: int, *, cancel_requested: Callable[[], bool]
     ) -> RetryDecision:
-        from yoke.ai.providers.base import ProviderRateLimitError, ProviderServerError
+        from yoke.ai.providers.base import ProviderRateLimitError
         from yoke.ai.providers.openai_compat.events import emit_retry_event
 
-        network_error = isinstance(error, httpx.RequestError)
-        retryable = True
-        if (
-            isinstance(error, httpx.TimeoutException)
-            and not self.timeout_as_request_error
-        ):
-            if self.check_timeout_cancel and cancel_requested():
-                return RetryDecision(ProviderCancelledError())
-            mapped = ProviderError(f"{self.prefix} request timed out.")
-            retryable = not (
-                self.read_timeout_fail_fast and isinstance(error, httpx.ReadTimeout)
-            )
-        elif isinstance(error, httpx.RequestError):
-            if cancel_requested():
-                return RetryDecision(ProviderCancelledError())
-            mapped = ProviderError(f"{self.prefix} request failed: {error}")
-            retryable = should_retry_request_error(error)
-        elif isinstance(error, ProviderRateLimitError | ProviderServerError):
-            mapped = error
-        else:
-            return RetryDecision(error)
-        if not retryable:
+        mapped, retryable, network_error = self._map_error(
+            error, cancel_requested=cancel_requested
+        )
+        if not retryable or not isinstance(mapped, ProviderError):
             return RetryDecision(mapped)
         retry_after = (
             mapped.retry_after_seconds
             if isinstance(mapped, ProviderRateLimitError)
             else None
         )
-        delay = backoff_seconds(attempt, self.backoff, self.maximum, retry_after)
+        delay = (
+            max(0.0, retry_after)
+            if retry_after is not None and not self.cap_retry_after
+            else backoff_seconds(attempt, self.backoff, self.maximum, retry_after)
+        )
 
         def before_retry() -> None:
             if network_error and self.reset_client is not None:
                 self.reset_client()
-            emit_retry_event(
-                mapped,
-                provider_name=self.provider_name,
-                model_id=self.model,
-                attempt=attempt,
-                max_retries=self.max_retries,
-                wait_seconds=delay,
-            )
+            if self.emit_retry_events:
+                emit_retry_event(
+                    mapped,
+                    provider_name=self.provider_name,
+                    model_id=self.model,
+                    attempt=attempt,
+                    max_retries=self.max_retries,
+                    wait_seconds=delay,
+                )
 
         return RetryDecision(mapped, delay, before_retry=before_retry)
+
+    def _map_error(
+        self, error: Exception, *, cancel_requested: Callable[[], bool]
+    ) -> tuple[Exception, bool, bool]:
+        from yoke.ai.providers.base import ProviderRateLimitError, ProviderServerError
+
+        if (
+            isinstance(error, httpx.TimeoutException)
+            and not self.timeout_as_request_error
+        ):
+            if self.check_timeout_cancel and cancel_requested():
+                return ProviderCancelledError(), False, True
+            retryable = not (
+                self.read_timeout_fail_fast and isinstance(error, httpx.ReadTimeout)
+            )
+            return ProviderError(f"{self.prefix} request timed out."), retryable, True
+        if isinstance(error, httpx.RequestError):
+            if cancel_requested():
+                return ProviderCancelledError(), False, True
+            retryable = self.retry_request_errors and should_retry_request_error(error)
+            return (
+                ProviderError(f"{self.prefix} request failed: {error}"),
+                retryable,
+                True,
+            )
+        if isinstance(error, ProviderRateLimitError | ProviderServerError):
+            return error, True, False
+        return error, False, False

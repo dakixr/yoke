@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import ClassVar, Literal, Protocol, cast
+from typing import ClassVar, Literal, Protocol, cast, override
 
 from pydantic import BaseModel, Field
 
@@ -35,6 +35,7 @@ class UpdatePlanTool(LocalTool):
     plan: list[PlanStep] = Field(max_length=100)
     explanation: str | None = None
 
+    @override
     def execute(self) -> dict[str, object]:
         if sum(step.status == "in_progress" for step in self.plan) > 1:
             return {"ok": False, "error": "At most one plan step may be in progress"}
@@ -51,6 +52,7 @@ class RequestUserInputTool(LocalTool):
     options: list[str] = Field(default_factory=list, max_length=30)
     multiple: bool = False
 
+    @override
     def execute(self) -> dict[str, object]:
         actions = cast(ClientActions, self._context["client_actions"])
         return actions.question(

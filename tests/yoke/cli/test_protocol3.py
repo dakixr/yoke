@@ -35,7 +35,7 @@ def test_incompatible_attachment_stops_the_connection(monkeypatch, protocol):
     discover = Mock(return_value=DaemonHandle(Path("fixture.sock"), 123, "4.0.0", "3"))
     connection = module.SessionConnection("session", discover=discover)
     try:
-        with pytest.raises(DaemonIncompatible, match="inputLifecycle.*Upgrade"):
+        with pytest.raises(DaemonIncompatible, match=r"inputLifecycle.*Upgrade"):
             connection.start(timeout=2)
         assert connection.state.closed
         assert discover.call_count == 2  # construction and the single stream attempt

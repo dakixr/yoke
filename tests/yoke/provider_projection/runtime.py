@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import Protocol
 
 from yoke.agent.context import CompactionPolicy, ContextManager
-from yoke.agent.loop import RuntimeAgent
 from yoke.agent.instructions import build_system_messages
+from yoke.agent.loop import RuntimeAgent
 from yoke.agent.skills.models import SkillSpec
 from yoke.agent.skills.registry import SkillRegistry
 from yoke.agent.tools import ExecCommandTool, ReadTool, RipgrepTool, WriteTool

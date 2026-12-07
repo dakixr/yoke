@@ -11,8 +11,8 @@ from yoke.http.models.mcp import (
     McpSessionPatchRequest,
     McpSessionPatchResponse,
 )
-from yoke.http.services.mcp_service import McpService
 from yoke.http.runtime.registry import SessionRuntimeRegistry
+from yoke.http.services.mcp_service import McpService
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 

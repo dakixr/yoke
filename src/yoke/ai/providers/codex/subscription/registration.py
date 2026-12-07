@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
 from .catalog import (
     DEFAULT_BASE_URL,
@@ -16,8 +16,11 @@ from .catalog import (
 from .config import CodexSubscriptionConfig, resolve_codex_logs_dir
 from .provider import CodexSubscriptionProvider
 
+if TYPE_CHECKING:
+    from yoke.ai.providers.plugins import ProviderPluginContext
 
-def register_provider(context: Any) -> CodexSubscriptionProvider:
+
+def register_provider(context: ProviderPluginContext) -> CodexSubscriptionProvider:
     env = os.environ if context.env is None else context.env
     cxauth_vault = context.home / DEFAULT_CXAUTH_VAULT_NAME
     return CodexSubscriptionProvider(
@@ -42,7 +45,7 @@ def register_provider(context: Any) -> CodexSubscriptionProvider:
                 env.get("YOKE_CODEX_SELECTION_TTL_SECONDS") or "1800"
             ),
             model=(context.model or env.get("YOKE_CODEX_MODEL") or "gpt-6.1-sol"),
-            prompt_cache_key=getattr(context, "session_id", None),
+            prompt_cache_key=context.session_id,
             base_url=(env.get("YOKE_CODEX_BASE_URL") or DEFAULT_BASE_URL),
             originator=env.get("YOKE_CODEX_ORIGINATOR") or DEFAULT_YOKE_ORIGINATOR,
             timeout_seconds=float(

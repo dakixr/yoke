@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import codecs
+import contextlib
 import logging
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -25,6 +27,8 @@ from yoke.agent.tools.command_process.output import (
 )
 from yoke.agent.tools.command_process.phase import (
     TERMINAL as TERMINAL_PHASES,
+)
+from yoke.agent.tools.command_process.phase import (
     ProcessEvent,
     ProcessPhase,
     next_process_phase,
@@ -34,7 +38,6 @@ from yoke.agent.tools.command_process.types import (
     INTERRUPT,
     CancelRequested,
     CommandProcessOutputPage,
-    CommandProcessResult,
     CommandProcessSnapshot,
 )
 
@@ -43,7 +46,7 @@ READER_JOIN_RESERVE_SECONDS = 0.1
 LOGGER = logging.getLogger(__name__)
 
 
-class _ManagedCommandProcess:
+class ManagedCommandProcess:
     """Own one child process plus buffered output readers."""
 
     decoder_factory: Callable[[], codecs.IncrementalDecoder] = staticmethod(
@@ -197,51 +200,21 @@ class _ManagedCommandProcess:
         finally:
             self.on_change()
 
-    def wait_and_consume(
-        self,
-        yield_time_ms: int,
-        *,
-        cancel_requested: CancelRequested | None,
-    ) -> CommandProcessResult:
-        started_at = time.monotonic()
-        deadline = started_at + yield_time_ms / 1000
-        with self.condition:
-            while not self._finished_locked():
-                if cancel_requested is not None and cancel_requested():
-                    break
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                self.condition.wait(timeout=min(remaining, 0.05))
-            output, original_output_bytes = self.output.consume()
-            self.last_used_at = time.monotonic()
-            finished = self._finished_locked()
-            exit_code = self.process.poll() if finished else None
-        return CommandProcessResult(
-            session_id=None if finished else self.session_id,
-            exit_code=exit_code,
-            output=output,
-            wall_time_seconds=time.monotonic() - started_at,
-            original_output_bytes=original_output_bytes,
-            timed_out=self.timed_out,
-        )
-
     def snapshot(self) -> CommandProcessSnapshot:
         """Return current process metadata without consuming buffered output."""
         with self.condition:
-            return self._snapshot_locked()
+            return self.snapshot_locked()
 
     def completed_record(self) -> CompletedCommandProcess:
         """Freeze one snapshot and its matching retained output sequence ring."""
         with self.condition:
             return CompletedCommandProcess(
-                snapshot=self._snapshot_locked(),
+                snapshot=self.snapshot_locked(),
                 output_records=self.output.freeze(),
             )
 
-    def _snapshot_locked(
-        self, *, include_output: bool = True
-    ) -> CommandProcessSnapshot:
+    def snapshot_locked(self, *, include_output: bool = True) -> CommandProcessSnapshot:
+        """Return the current snapshot; the caller must hold ``condition``."""
         self._observe_exit_locked()
         phase = self._phase
         exit_code = self.process.poll()
@@ -338,10 +311,10 @@ class _ManagedCommandProcess:
     def interrupt(self) -> None:
         if self.process.poll() is not None:
             return
-        if os.name != "nt":
+        if sys.platform != "win32":
             os.killpg(self._process_group_id, signal.SIGINT)
             return
-        self.process.send_signal(getattr(signal, "CTRL_BREAK_EVENT", signal.SIGINT))
+        self.process.send_signal(signal.CTRL_BREAK_EVENT)
 
     def terminate(self) -> None:
         """Terminate the owned tree, then bound pipe drain and local cleanup."""
@@ -367,11 +340,11 @@ class _ManagedCommandProcess:
                         self.process,
                         self._process_group_id,
                     )
-                except BaseException as exc:
+                except BaseException as exc:  # noqa: BLE001 - close every resource, then re-raise the first failure
                     first_error = exc
             try:
                 self._close_local_resources()
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001 - close every resource, then re-raise the first failure
                 if first_error is None:
                     first_error = exc
             with self.condition:
@@ -428,14 +401,12 @@ class _ManagedCommandProcess:
                 pipe.close()
             except OSError:
                 pass
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001 - close every resource, then re-raise the first failure
                 if first_error is None:
                     first_error = exc
         if self.master_fd is not None:
-            try:
+            with contextlib.suppress(OSError):
                 os.close(self.master_fd)
-            except OSError:
-                pass
             self.master_fd = None
         return first_error
 

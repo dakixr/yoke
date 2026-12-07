@@ -5,30 +5,30 @@ from __future__ import annotations
 import asyncio
 import hmac
 import html
-import json
 import secrets
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import override
 from urllib.parse import quote, urlparse
 
-from mcp.server.auth.provider import AuthorizeError, TokenError
-from mcp.server.auth.provider import AccessToken
-from mcp.server.auth.provider import AuthorizationCode
-from mcp.server.auth.provider import AuthorizationParams
-from mcp.server.auth.provider import OAuthAuthorizationServerProvider
-from mcp.server.auth.provider import RefreshToken
-from mcp.server.auth.provider import RegistrationError
-from mcp.shared.auth import OAuthClientInformationFull
-from mcp.shared.auth import OAuthToken
+from mcp.server.auth.provider import (
+    AccessToken,
+    AuthorizationCode,
+    AuthorizationParams,
+    AuthorizeError,
+    OAuthAuthorizationServerProvider,
+    RefreshToken,
+    RegistrationError,
+    TokenError,
+)
+from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+from pydantic import BaseModel, Field
 from starlette.requests import Request
-from starlette.responses import HTMLResponse
-from starlette.responses import RedirectResponse
-
+from starlette.responses import HTMLResponse, RedirectResponse
 
 from yoke._file_io import atomic_write_text
 from yoke.mcp_server.auth_consent import ConsentAttempts, consent_html
-
 
 _ACCESS_TOKEN_SECONDS = 60 * 60
 _REFRESH_TOKEN_SECONDS = 30 * 24 * 60 * 60
@@ -42,6 +42,12 @@ class _PendingAuthorization:
     client_id: str
     params: AuthorizationParams
     expires_at: float
+
+
+class _OAuthState(BaseModel):
+    clients: dict[str, OAuthClientInformationFull] = Field(default_factory=dict)
+    access_tokens: dict[str, AccessToken] = Field(default_factory=dict)
+    refresh_tokens: dict[str, RefreshToken] = Field(default_factory=dict)
 
 
 class SingleUserOAuthProvider(
@@ -72,12 +78,14 @@ class SingleUserOAuthProvider(
         self._consent_attempts = ConsentAttempts()
         self._load_state()
 
+    @override
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         client = self._clients.get(client_id)
         if client is not None and client.scope is None:
             return client.model_copy(update={"scope": "yoke"})
         return client
 
+    @override
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         redirect_uris = client_info.redirect_uris or []
         if not redirect_uris:
@@ -101,6 +109,7 @@ class SingleUserOAuthProvider(
             self._clients[client_info.client_id] = client_info
             self._save_state()
 
+    @override
     async def authorize(
         self,
         client: OAuthClientInformationFull,
@@ -121,6 +130,7 @@ class SingleUserOAuthProvider(
             )
         return f"{self.issuer_url}/oauth/consent?request_id={request_id}"
 
+    @override
     async def load_authorization_code(
         self,
         client: OAuthClientInformationFull,
@@ -132,6 +142,7 @@ class SingleUserOAuthProvider(
             code = self._authorization_codes.get(authorization_code)
             return code if code and code.client_id == client.client_id else None
 
+    @override
     async def exchange_authorization_code(
         self,
         client: OAuthClientInformationFull,
@@ -149,6 +160,7 @@ class SingleUserOAuthProvider(
             self._save_state()
             return token
 
+    @override
     async def load_refresh_token(
         self,
         client: OAuthClientInformationFull,
@@ -160,6 +172,7 @@ class SingleUserOAuthProvider(
             token = self._refresh_tokens.get(refresh_token)
             return token if token and token.client_id == client.client_id else None
 
+    @override
     async def exchange_refresh_token(
         self,
         client: OAuthClientInformationFull,
@@ -178,12 +191,14 @@ class SingleUserOAuthProvider(
             self._save_state()
             return token
 
+    @override
     async def load_access_token(self, token: str) -> AccessToken | None:
         async with self._lock:
             if self._prune_expired():
                 self._save_state()
             return self._access_tokens.get(token)
 
+    @override
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
         async with self._lock:
             self._access_tokens.pop(token.token, None)
@@ -317,30 +332,19 @@ class SingleUserOAuthProvider(
     def _load_state(self) -> None:
         if not self.state_file.exists():
             return
-        data = json.loads(self.state_file.read_text())
-        self._clients = {
-            key: OAuthClientInformationFull.model_validate(value)
-            for key, value in data.get("clients", {}).items()
-        }
-        access_tokens = {
-            key: AccessToken.model_validate(value)
-            for key, value in data.get("access_tokens", {}).items()
-        }
-        refresh_tokens = {
-            key: RefreshToken.model_validate(value)
-            for key, value in data.get("refresh_tokens", {}).items()
-        }
+        state = _OAuthState.model_validate_json(self.state_file.read_text())
+        self._clients = state.clients
         needs_subject_migration = any(
             token.subject != _TOKEN_SUBJECT
-            for token in (*access_tokens.values(), *refresh_tokens.values())
+            for token in (*state.access_tokens.values(), *state.refresh_tokens.values())
         )
         self._access_tokens = {
             key: token.model_copy(update={"subject": _TOKEN_SUBJECT})
-            for key, token in access_tokens.items()
+            for key, token in state.access_tokens.items()
         }
         self._refresh_tokens = {
             key: token.model_copy(update={"subject": _TOKEN_SUBJECT})
-            for key, token in refresh_tokens.items()
+            for key, token in state.refresh_tokens.items()
         }
         if self._prune_expired() or needs_subject_migration:
             self._save_state()
@@ -348,18 +352,9 @@ class SingleUserOAuthProvider(
     def _save_state(self) -> None:
         self._prune_expired()
         self.state_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        payload = {
-            "clients": {
-                key: value.model_dump(mode="json")
-                for key, value in self._clients.items()
-            },
-            "access_tokens": {
-                key: value.model_dump(mode="json")
-                for key, value in self._access_tokens.items()
-            },
-            "refresh_tokens": {
-                key: value.model_dump(mode="json")
-                for key, value in self._refresh_tokens.items()
-            },
-        }
-        atomic_write_text(self.state_file, json.dumps(payload, separators=(",", ":")))
+        state = _OAuthState(
+            clients=self._clients,
+            access_tokens=self._access_tokens,
+            refresh_tokens=self._refresh_tokens,
+        )
+        atomic_write_text(self.state_file, state.model_dump_json())

@@ -5,9 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
-from typing import Literal
-
+from typing import TYPE_CHECKING, Literal
 
 from yoke.agent.compaction.core import CompactionPolicy
 from yoke.agent.loop.types import (
@@ -18,6 +16,7 @@ from yoke.agent.loop.types import (
 from yoke.agent.models import (
     ConversationEntry,
     Message,
+    MessageImageURL,
     MessageImageURLContentPart,
     MessageLocalImageContentPart,
 )
@@ -27,7 +26,6 @@ from yoke.agent.skills import (
     load_skill_registry,
 )
 from yoke.agent.skills.discovery import load_skill
-from yoke.ai.sdk.helpers import image_part, remote_image_part
 
 if TYPE_CHECKING:
     from yoke.agent.tools import LocalTool
@@ -81,12 +79,23 @@ class Image:
         detail: str | None = None,
     ) -> Image:
         """Create an image input from a local path."""
-        return cls(image_part(path, label=label, detail=detail))
+        return cls(
+            MessageLocalImageContentPart(
+                path=str(Path(path).expanduser().resolve()),
+                label=label,
+                detail=detail,
+            )
+        )
 
     @classmethod
     def from_url(cls, url: str, *, detail: str | None = None) -> Image:
         """Create an image input from a remote URL or data URL."""
-        return cls(remote_image_part(url, detail=detail))
+        return cls(
+            MessageImageURLContentPart(
+                image_url=MessageImageURL(url=url),
+                detail=detail,
+            )
+        )
 
 
 @dataclass(slots=True, frozen=True)

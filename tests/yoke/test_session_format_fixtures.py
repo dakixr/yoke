@@ -1,19 +1,18 @@
 from __future__ import annotations
 
-# ruff: noqa: D100,D103,S101
-
-from datetime import UTC, datetime
 import json
-from pathlib import Path
 import shutil
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import override
 
 import pytest
 
-from yoke.session import SessionStore
 import yoke.session.legacy.importer as importer
+from yoke.session import SessionStore
+from yoke.session.interrupt import active_branch_entries
 from yoke.session.legacy.importer import import_legacy_sessions
 from yoke.session.legacy.loader import load_legacy_session
-from yoke.session.repository import SessionTreeIndex
 from yoke.session.repository import utils
 
 FIXTURES = Path(__file__).parent / "fixtures" / "session_format"
@@ -22,6 +21,7 @@ STAGES = ("loaded", "patched", "navigated", "forked")
 
 class FrozenDatetime(datetime):
     @classmethod
+    @override
     def now(cls, tz=None):
         return datetime(2026, 11, 15, 12, tzinfo=UTC)
 
@@ -81,21 +81,24 @@ def test_imported_session_supports_the_frozen_operations(
 
     record = store.load(name)
     assert record.model_dump(mode="json") == expected["loaded"]
-    tree = SessionTreeIndex(record.conversation_entries, record.leaf_id)
-    assert [entry.id for entry in tree.active_entries()] == ["user", "answer"]
+    active = active_branch_entries(record.conversation_entries, leaf_id=record.leaf_id)
+    assert [entry.id for entry in active] == ["user", "answer"]
 
     record = store.set_title(name, "Patched title", existing_record=record)
     record = store.set_pinned(name, True, existing_record=record)
-    entry = tree.entry_ref("answer").model_copy(update={"metadata": {"starred": True}})
-    record = store.save_entry_metadata(
-        name, entry, existing_record=record, tree_index=tree
-    )
+    answer = next(item for item in record.conversation_entries if item.id == "answer")
+    entry = answer.model_copy(update={"metadata": {"starred": True}})
+    record = store.save_indexed_entry_metadata(name, entry, existing_record=record)
     assert store.load(name).model_dump(mode="json") == expected["patched"]
 
-    record = store.save_tree_delta(
-        name, existing_record=record, tree_index=tree, leaf_id="alternate"
+    record = store.save_indexed_tree_navigation(
+        name, existing_record=record, leaf_id="alternate"
     )
-    assert [entry.id for entry in tree.active_entries()] == ["user", "alternate"]
+    navigated = store.load(name)
+    active = active_branch_entries(
+        navigated.conversation_entries, leaf_id=navigated.leaf_id
+    )
+    assert [entry.id for entry in active] == ["user", "alternate"]
     assert store.load(name).model_dump(mode="json") == expected["navigated"]
 
     forked = store.fork(name, new_session_id_value=f"{name}-fork")

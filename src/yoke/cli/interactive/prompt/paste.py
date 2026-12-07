@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import sys
 import time
-from collections.abc import Callable
-from collections.abc import Iterable
+import weakref
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING
-from typing import Any
-from typing import Protocol
-from typing import cast
 
 if TYPE_CHECKING:
     from prompt_toolkit import PromptSession
+    from prompt_toolkit.input.base import Input
     from prompt_toolkit.key_binding.key_processor import KeyPress
 
 WINDOWS_PASTE_FRAGMENT_POLL_SECONDS = 0.002
@@ -20,22 +18,8 @@ WINDOWS_PASTE_FRAGMENT_SETTLE_SECONDS = 0.03
 WINDOWS_PASTE_CONTINUATION_SECONDS = 0.12
 
 
-class PromptInputPatchable(Protocol):
-    """Prompt-toolkit input object that can be patched for paste handling."""
-
-    console_input_reader: object | None
-    _yoke_multiline_paste_patch: bool
-
-    def read_keys(self) -> list[KeyPress]:
-        """Read key presses from the terminal input."""
-        ...
-
-
-class PromptSessionPatchable(Protocol):
-    """Prompt-toolkit session shape needed for multiline paste patching."""
-
-    _input: PromptInputPatchable
-    app: Any
+# Inputs whose ``read_keys`` already coalesces Win32 paste bursts.
+_PATCHED_INPUTS: weakref.WeakSet[Input] = weakref.WeakSet()
 
 
 def _windows_paste_compat_keys(keys: Iterable[KeyPress]) -> list[KeyPress]:
@@ -200,21 +184,22 @@ def _windows_key_burst_has_bracketed_paste(
 
 def patch_prompt_toolkit_input_for_multiline_paste(
     prompt_session: PromptSession[str],
+    prompt_input: Input | None,
 ) -> None:
-    """Patch Win32 prompt-toolkit input for single-prompt multiline paste."""
+    """Patch Win32 prompt-toolkit input for single-prompt multiline paste.
+
+    ``prompt_input`` is the input the session was constructed with. Sessions
+    that create their own default input are left unpatched.
+    """
     if sys.platform != "win32":
         return
-    if not hasattr(prompt_session, "_input") or not hasattr(prompt_session, "app"):
-        return
-    session = cast(PromptSessionPatchable, prompt_session)
-    prompt_input = session._input
     if prompt_input is None:
         return
-    if not hasattr(prompt_input, "_yoke_multiline_paste_patch"):
-        prompt_input._yoke_multiline_paste_patch = False
-    if prompt_input.console_input_reader is None:
+    from prompt_toolkit.input.win32 import Win32Input
+
+    if not isinstance(prompt_input, Win32Input):
         return
-    if prompt_input._yoke_multiline_paste_patch:
+    if prompt_input in _PATCHED_INPUTS:
         return
     read_keys = prompt_input.read_keys
     paste_continuation_until = 0.0
@@ -233,6 +218,7 @@ def patch_prompt_toolkit_input_for_multiline_paste(
             )
         return normalized
 
-    cast(Any, prompt_input).read_keys = patched_read_keys
-    cast(Any, prompt_input)._yoke_multiline_paste_patch = True
-    session.app.input = prompt_input
+    # Instance-level override of prompt-toolkit's input method.
+    prompt_input.read_keys = patched_read_keys
+    _PATCHED_INPUTS.add(prompt_input)
+    prompt_session.app.input = prompt_input

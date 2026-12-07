@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 import httpx
 
-from pathlib import Path
-
+from yoke.ai.providers.base import ProviderModelInfo
 from yoke.cli.backend.connection import DaemonRequestError, SessionConnection
 from yoke.cli.backend.daemon.presentation import DaemonSessionRecord
 from yoke.cli.providers.catalog import ProviderModelChoice
-from yoke.ai.providers.base import ProviderModelInfo
 from yoke.http.models.catalog import ModelListResponse
 from yoke.http.models.mcp import McpListResponse
 from yoke.http.models.tool import ToolInfo, ToolListResponse

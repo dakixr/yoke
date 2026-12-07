@@ -1,7 +1,5 @@
 """Helpers for the interactive MCP menu."""
 
-# ruff: noqa: ANN202, B010, E501
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -9,12 +7,13 @@ from pathlib import Path
 
 from yoke.cli.backend.daemon.catalog import DaemonMcpInventory
 from yoke.cli.runtime.selector.ui import select_list_item_interactive
-from yoke.mcp.config import MCP_CONFIG_RELATIVE_PATH
-from yoke.mcp.config import GLOBAL_MCP_CONFIG_RELATIVE_PATH
-from yoke.mcp.config import McpServerConfig
-from yoke.mcp.config import server_supports_tool
-from yoke.mcp.editing import set_persisted_mcp_server_enabled
-from yoke.mcp.editing import toggle_persisted_mcp_tool
+from yoke.mcp.config import (
+    GLOBAL_MCP_CONFIG_RELATIVE_PATH,
+    MCP_CONFIG_RELATIVE_PATH,
+    McpServerConfig,
+    server_supports_tool,
+)
+from yoke.mcp.editing import set_persisted_mcp_server_enabled, toggle_persisted_mcp_tool
 
 
 @dataclass(slots=True, frozen=True)
@@ -61,7 +60,7 @@ def _load_mcp_tool_rows(
             )
             for tool in inventory.list_tools(server)
         ]
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - any listing failure becomes a menu message instead of crashing the prompt
         return f"MCP error while listing {server.name}: {exc}"
 
 

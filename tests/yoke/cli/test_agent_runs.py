@@ -13,8 +13,8 @@ from prompt_toolkit.document import Document
 from rich.console import Console
 
 from yoke.agent.models import Message
-from yoke.http.errors import ApiError
 from yoke.cli.backend.connection import DaemonRequestError
+from yoke.cli.backend.values import ActiveSessionRef
 from yoke.cli.interactive.basic import run_basic_interactive_cli
 from yoke.cli.interactive.command_host import CommandCallbacks
 from yoke.cli.interactive.commands import SLASH_COMMANDS, handle_slash_command
@@ -23,10 +23,11 @@ from yoke.cli.interactive.common import (
 )
 from yoke.cli.interactive.completion import SlashCommandCompleter
 from yoke.cli.interactive.prompt.loop import process_prompt_toolkit_prompt
-from yoke.cli.backend.values import ActiveSessionRef
+from yoke.http.errors import ApiError
 
 from .support import CaptureStream
-from .terminal_daemon_support import terminal as terminal, session_for
+from .terminal_daemon_support import session_for
+from .terminal_daemon_support import terminal as terminal
 
 
 class Registry:

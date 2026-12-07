@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
-from typing import cast
+from dataclasses import dataclass
 
-from yoke.ai.providers.base import ProviderModelInfo
+from yoke.ai.providers.base import ProviderModelConfig, ProviderModelInfo
 
 
 class UnknownModelError(ValueError):
@@ -59,17 +58,13 @@ def cloned_model_catalog(
     return [model.model_copy(deep=True) for model in models]
 
 
-def current_model_id_from_config(config: object) -> str | None:
+def current_model_id_from_config(config: ProviderModelConfig) -> str | None:
     """Return the normalized configured model id when present."""
-    model = getattr(config, "model", None)
-    if not isinstance(model, str):
-        return None
-    normalized = model.strip()
-    return normalized or None
+    return config.model.strip() or None
 
 
 def current_model_info_from_catalog(
-    config: object,
+    config: ProviderModelConfig,
     models: Sequence[ProviderModelInfo],
 ) -> ProviderModelInfo | None:
     """Return provider model metadata for the configured model."""
@@ -82,15 +77,22 @@ def current_model_info_from_catalog(
     return None
 
 
-def set_config_model_from_catalog(
-    config: object,
+@dataclass(frozen=True, slots=True)
+class CatalogSelection:
+    """A validated catalog model and the thinking level it supports."""
+
+    model: str
+    reasoning_effort: str | None
+
+
+def select_catalog_model(
     models: Sequence[ProviderModelInfo],
     *,
     provider_name: str,
     model_id: str,
     reasoning_effort: str | None = None,
-) -> None:
-    """Set a catalog model, falling back to its default thinking level."""
+) -> CatalogSelection:
+    """Pick a catalog model, falling back to its default thinking level."""
     normalized_model = model_id.strip()
     if not normalized_model:
         raise ValueError("model_id must be a non-empty string")
@@ -98,18 +100,34 @@ def set_config_model_from_catalog(
     selected = available.get(normalized_model)
     if selected is None:
         raise UnknownModelError(provider_name, normalized_model, tuple(available))
-    if hasattr(config, "reasoning_effort"):
-        cast_config = cast(Any, config)
-        cast_config.reasoning_effort = compatible_reasoning_effort_for_model(
-            selected,
-            reasoning_effort,
-        )
-    if not hasattr(config, "model"):
-        raise ValueError("Provider config does not expose a mutable model")
-    cast(Any, config).model = normalized_model
+    return CatalogSelection(
+        model=normalized_model,
+        reasoning_effort=compatible_reasoning_effort_for_model(
+            selected, reasoning_effort
+        ),
+    )
 
 
-class ModelCatalogMixin[ConfigT]:
+def set_config_model_from_catalog(
+    config: ProviderModelConfig,
+    models: Sequence[ProviderModelInfo],
+    *,
+    provider_name: str,
+    model_id: str,
+    reasoning_effort: str | None = None,
+) -> None:
+    """Select a catalog model on a built-in provider config."""
+    selection = select_catalog_model(
+        models,
+        provider_name=provider_name,
+        model_id=model_id,
+        reasoning_effort=reasoning_effort,
+    )
+    config.reasoning_effort = selection.reasoning_effort
+    config.model = selection.model
+
+
+class ModelCatalogMixin[ConfigT: ProviderModelConfig]:
     """Share selection queries while each provider supplies its catalog source."""
 
     config: ConfigT

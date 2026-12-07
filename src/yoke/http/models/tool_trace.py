@@ -6,8 +6,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from yoke.http.models.common import ApiModel
-from yoke.http.models.common import CursorInfo
+from yoke.http.models.common import ApiModel, CursorInfo
 
 
 class ToolTraceContextInfo(ApiModel):

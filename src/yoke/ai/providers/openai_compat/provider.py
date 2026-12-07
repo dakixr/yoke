@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import NotRequired, TypedDict, override
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
@@ -46,6 +46,17 @@ from . import models as _compat_models
 
 OpenAICompatibleChoice = _compat_models.OpenAICompatibleChoice
 OpenAICompatibleResponseMessage = _compat_models.OpenAICompatibleResponseMessage
+
+
+class ChatCompletionsRequest(TypedDict):
+    """The chat-completions request body, in wire key order."""
+
+    model: str
+    messages: list[dict[str, object]]
+    tools: NotRequired[list[dict[str, object]]]
+    tool_choice: NotRequired[str]
+    reasoning_effort: NotRequired[str]
+    max_tokens: NotRequired[int]
 
 
 class OpenAICompatibleConfig(BaseModel):
@@ -158,9 +169,11 @@ class OpenAICompatibleProvider(
             ),
         )
 
+    @override
     def _fork_client(self) -> httpx.Client | None:
         return None if self._owns_client else self._client.get_client()
 
+    @override
     def list_models(self) -> list[ProviderModelInfo]:
         """Return the configured model catalog for this provider."""
         if self.config.model_catalog:
@@ -177,6 +190,7 @@ class OpenAICompatibleProvider(
             )
         ]
 
+    @override
     def current_model_info(self) -> ProviderModelInfo | None:
         """Return metadata for the current model when available."""
         model_info = current_model_info_from_catalog(self.config, self.list_models())
@@ -200,6 +214,7 @@ class OpenAICompatibleProvider(
         self.config.headers[name] = value
         self._headers[name] = value
 
+    @override
     def complete(
         self, messages: list[Message], tools: list[dict[str, object]]
     ) -> Message:
@@ -210,6 +225,7 @@ class OpenAICompatibleProvider(
             cancel_requested=lambda: False,
         )
 
+    @override
     def _complete_impl(
         self,
         messages: list[Message],
@@ -219,20 +235,20 @@ class OpenAICompatibleProvider(
     ) -> Message:
         """Execute one completion with cooperative retry cancellation."""
         provider_messages = normalize_openai_request_messages(messages)
-        payload: dict[str, Any] = {
+        request: ChatCompletionsRequest = {
             "model": self.config.model,
             "messages": [
                 serialize_message_for_openai(message) for message in provider_messages
             ],
         }
         if tools:
-            payload["tools"] = tools
-            payload["tool_choice"] = "auto"
+            request["tools"] = tools
+            request["tool_choice"] = "auto"
         if self.config.reasoning_effort is not None:
-            payload["reasoning_effort"] = self.config.reasoning_effort
+            request["reasoning_effort"] = self.config.reasoning_effort
         if self.config.max_tokens is not None:
-            payload["max_tokens"] = self.config.max_tokens
-        payload = sanitize_json_surrogates(payload)
+            request["max_tokens"] = self.config.max_tokens
+        payload = sanitize_json_surrogates(dict(request))
 
         def attempt(number: int) -> Message:
             response = self._client.post(
@@ -290,6 +306,7 @@ class OpenAICompatibleProvider(
             sleep=self._sleep,
         )
 
+    @override
     def complete_with_cancel(
         self,
         messages: list[Message],
@@ -317,6 +334,7 @@ class OpenAICompatibleProvider(
                     raise ProviderCancelledError() from exc
                 raise
 
+    @override
     def close(self) -> None:
         """Close the owned HTTP client, if this provider created it."""
         if self._owns_client:

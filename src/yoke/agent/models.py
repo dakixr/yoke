@@ -2,22 +2,16 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-from collections.abc import Sequence
-from datetime import UTC
-from datetime import datetime
 import secrets
-from typing import Annotated
-from typing import Literal
-from typing import cast
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Annotated, Literal, cast
 
-from pydantic import BaseModel
-from pydantic import Field
+from pydantic import BaseModel, Field
 
-from yoke.agent.compaction.types import CompactionBoundary
-from yoke.agent.compaction.types import CompactionReason
-from yoke.agent.skills.models import ActiveSkill
-from yoke.agent.skills.models import SkillSpec
+from yoke.agent.compaction.types import CompactionBoundary, CompactionReason
+from yoke.agent.skills.models import ActiveSkill, SkillSpec
 
 Role = Literal["system", "user", "assistant", "tool"]
 MessagePhase = Literal["commentary", "final_answer"]
@@ -148,27 +142,22 @@ class Message(BaseModel):
     reasoning_signature: str | None = None
     usage: TokenUsage | None = None
 
-    def set_provider_result_projection(self, projection: str | None) -> None:
-        """Attach runtime-only provider projection provenance."""
-        self._provider_result_projection = projection
-
     @property
-    def _provider_result_projection(self) -> str | None:
+    def provider_result_projection(self) -> str | None:
         """Return runtime-only tool-result projection provenance."""
         attributes = cast(dict[str, object], object.__getattribute__(self, "__dict__"))
         value = attributes.get("_yoke_provider_result_projection")
         return value if isinstance(value, str) and value else None
 
-    @_provider_result_projection.setter
-    def _provider_result_projection(self, value: str | None) -> None:
+    def set_provider_result_projection(self, projection: str | None) -> None:
         """Set projection provenance without affecting equality or serialization."""
-        if value is None:
+        if projection is None:
             attributes = cast(
                 dict[str, object], object.__getattribute__(self, "__dict__")
             )
             attributes.pop("_yoke_provider_result_projection", None)
             return
-        object.__setattr__(self, "_yoke_provider_result_projection", value)
+        object.__setattr__(self, "_yoke_provider_result_projection", projection)
 
     @classmethod
     def system(cls, content: str) -> Message:

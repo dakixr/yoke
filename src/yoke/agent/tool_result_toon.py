@@ -6,11 +6,12 @@ import json
 import math
 import re
 
-
 TOON_SPEC_VERSION = "4.1"
 
 _UNQUOTED_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
-_NUMERIC_LIKE = re.compile(r"^[+-]?[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?$", re.I)
+_NUMERIC_LIKE = re.compile(
+    r"^[+-]?[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?$", re.IGNORECASE
+)
 
 
 def toon_table(

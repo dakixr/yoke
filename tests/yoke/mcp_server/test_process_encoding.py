@@ -5,17 +5,16 @@ import json
 from pathlib import Path
 from typing import Any
 
-from mcp.types import TextContent
 import pytest
+from mcp.types import TextContent
 
 from yoke.agent.tools.command import CommandExecTool
-from yoke.agent.tools.processes.cursor import encode_cursor, ProcessPosition
+from yoke.agent.tools.processes.cursor import ProcessPosition, encode_cursor
 from yoke.mcp_server.config import MCPServerConfig
-from yoke.mcp_server.results.encoding import encode
 from yoke.mcp_server.results.store import ResultStore
 from yoke.mcp_server.server import create_service
 
-from .helpers import memory_client
+from .helpers import encode, memory_client
 
 
 @pytest.mark.parametrize("envelope", [False, True])
@@ -44,7 +43,7 @@ def test_process_page_stays_exact_when_encoded_page_exceeds_text_budget(
         ResultStore(max_bytes=1),
         budget=512,
         legacy_text=legacy_text,
-        process=True,
+        kind="process",
     )
     assert result.structured_content == value
     assert isinstance(result.content[0], TextContent)
@@ -68,7 +67,7 @@ def test_recipe_keeps_runner_cursor_outside_retained_report(full_store: bool) ->
         {"ok": True, "patch": {"output": "x" * 10000}, "execution": execution},
         ResultStore(max_bytes=1) if full_store else ResultStore(),
         budget=1024,
-        process_recipe=True,
+        kind="process_recipe",
     )
     assert encoded.structured_content is not None
     assert encoded.structured_content["execution"] == execution
@@ -120,7 +119,7 @@ def test_non_page_process_errors_remain_bounded_json(
     )
     store = ResultStore(max_bytes=1) if full_store else ResultStore()
     try:
-        encoded = encode(value, store, budget=1024, process=True)
+        encoded = encode(value, store, budget=1024, kind="process")
         assert encoded.is_error
         assert encoded.structured_content is not None
         assert encoded.structured_content["truncated"] is True
@@ -177,7 +176,7 @@ def test_projection_preserves_partial_input_delivery_and_cancellation(
     value = {"ok": False, "reason": "cancelled", "items": [item]} if batch else item
     store = ResultStore(max_bytes=1) if full_store else ResultStore()
     try:
-        encoded = encode(value, store, budget=budget, process=True)
+        encoded = encode(value, store, budget=budget, kind="process")
         payload = encoded.structured_content
         assert payload is not None and not payload["ok"]
         assert payload["reason"] == "cancelled"

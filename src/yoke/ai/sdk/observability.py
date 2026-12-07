@@ -2,32 +2,33 @@
 
 from __future__ import annotations
 
+import json
+import logging
+import sys
+import threading
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
-import json
-import logging
 from pathlib import Path
-import sys
-import threading
-from typing import cast, Literal, Protocol, TextIO
+from typing import Literal, Protocol, TextIO
 
 from yoke.agent.loop.types import AgentEventHandler
 
 type TraceDetail = Literal["quiet", "messages", "actions", "full"]
 
-_DETAILS = {"quiet", "messages", "actions", "full"}
-_MESSAGE_EVENTS = {"assistant_message", "agent_end", "agent_error"}
-_ACTION_EVENTS = {
-    *_MESSAGE_EVENTS,
-    "batch_attempt_error",
-    "provider_rate_limited",
-    "provider_recovered",
-    "provider_retry",
-    "tool_execution_start",
-    "tool_execution_end",
-}
+_DETAILS = frozenset({"quiet", "messages", "actions", "full"})
+_MESSAGE_EVENTS = frozenset({"assistant_message", "agent_end", "agent_error"})
+_ACTION_EVENTS = _MESSAGE_EVENTS | frozenset(
+    {
+        "batch_attempt_error",
+        "provider_rate_limited",
+        "provider_recovered",
+        "provider_retry",
+        "tool_execution_start",
+        "tool_execution_end",
+    }
+)
 _SENSITIVE_PARTS = (
     "api_key",
     "apikey",
@@ -97,10 +98,9 @@ class ConsoleObserver:
             label=self.label,
             max_length=self.max_length,
         )
-        if rendered is None:
-            return
-        with self._lock:
-            print(rendered, file=self.stream, flush=True)
+        if rendered is not None:
+            with self._lock:
+                print(rendered, file=self.stream, flush=True)
 
 
 class LoggingObserver:
@@ -152,15 +152,18 @@ class JsonlObserver:
         """Serialize and append one accepted event."""
         if not trace_event_is_visible(event, self.detail):
             return
-        payload = {
-            "timestamp": (event.timestamp or datetime.now(UTC)).isoformat(),
-            "event": event.name,
-            "task_id": event.task_id,
-            "attempt": event.attempt,
-            "label": self.label,
-            "payload": _redact(dict(event.payload)),
-        }
-        line = json.dumps(payload, default=str, ensure_ascii=False)
+        line = json.dumps(
+            {
+                "timestamp": (event.timestamp or datetime.now(UTC)).isoformat(),
+                "event": event.name,
+                "task_id": event.task_id,
+                "attempt": event.attempt,
+                "label": self.label,
+                "payload": _redact(dict(event.payload)),
+            },
+            default=str,
+            ensure_ascii=False,
+        )
         with self._lock:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.open("a", encoding="utf-8") as stream:
@@ -212,9 +215,7 @@ def notify_observers(
 ) -> None:
     """Send one immutable event view to each observer once."""
     event = AgentTraceEvent(
-        name=name,
-        payload=dict(payload),
-        timestamp=datetime.now(UTC),
+        name=name, payload=dict(payload), timestamp=datetime.now(UTC)
     )
     seen: set[int] = set()
     for observer in observers:
@@ -226,19 +227,16 @@ def notify_observers(
 
 def _observe_safely(observer: AgentObserver, event: AgentTraceEvent) -> None:
     try:
-        observer.observe(_snapshot_event(event))
+        snapshot = AgentTraceEvent(
+            name=event.name,
+            payload=deepcopy(dict(event.payload)),
+            task_id=event.task_id,
+            attempt=event.attempt,
+            timestamp=event.timestamp,
+        )
+        observer.observe(snapshot)
     except Exception:
         LOGGER.exception("Agent observer failed while handling %s", event.name)
-
-
-def _snapshot_event(event: AgentTraceEvent) -> AgentTraceEvent:
-    return AgentTraceEvent(
-        name=event.name,
-        payload=deepcopy(dict(event.payload)),
-        task_id=event.task_id,
-        attempt=event.attempt,
-        timestamp=event.timestamp,
-    )
 
 
 def render_trace_event(
@@ -253,36 +251,34 @@ def render_trace_event(
     if not trace_event_is_visible(event, detail):
         return None
     prefix = _event_prefix(event, label)
-    payload = event.payload
-    if event.name == "assistant_message":
-        text = payload.get("content")
-        return _truncate(_prefixed(prefix, str(text)), max_length) if text else None
-    if event.name == "agent_end":
-        text = payload.get("output")
-        return (
-            _truncate(_prefixed(prefix, str(text)), max_length)
-            if text
-            else f"{prefix}✓ completed"
-        )
-    if event.name == "agent_error":
-        return _truncate(
-            f"{prefix}! {payload.get('error', 'agent failed')}", max_length
-        )
-    if event.name == "batch_attempt_error":
-        stage = payload.get("stage", "batch attempt")
-        error = payload.get("error", "failed")
-        return _truncate(f"{prefix}! {stage}: {error}", max_length)
-    if event.name == "tool_execution_start":
-        tool = payload.get("tool_name", "tool")
-        arguments = _format_arguments(payload.get("tool_arguments"))
-        suffix = f"({arguments})" if arguments else "()"
-        return _truncate(f"{prefix}→ {tool}{suffix}", max_length)
-    if event.name == "tool_execution_end" and not payload.get("ok", False):
-        tool = payload.get("tool_name", "tool")
-        error = _tool_error(payload)
-        return _truncate(f"{prefix}← {tool} failed: {error}", max_length)
-    compact = json.dumps(_redact(dict(payload)), default=str, ensure_ascii=False)
-    return _truncate(f"{prefix}· {event.name} {compact}", max_length)
+    rendered = _render_body(event.name, event.payload, prefix)
+    return _truncate(rendered, max_length) if rendered is not None else None
+
+
+def _render_body(name: str, payload: Mapping[str, object], prefix: str) -> str | None:
+    match name:
+        case "assistant_message":
+            text = payload.get("content")
+            return _prefixed(prefix, str(text)) if text else None
+        case "agent_end":
+            text = payload.get("output")
+            return _prefixed(prefix, str(text)) if text else f"{prefix}✓ completed"
+        case "agent_error":
+            return f"{prefix}! {payload.get('error', 'agent failed')}"
+        case "batch_attempt_error":
+            return f"{prefix}! {payload.get('stage', 'batch attempt')}: {payload.get('error', 'failed')}"
+        case "tool_execution_start":
+            tool = payload.get("tool_name", "tool")
+            arguments = _format_arguments(payload.get("tool_arguments"))
+            return f"{prefix}→ {tool}({arguments})"
+        case "tool_execution_end" if not payload.get("ok", False):
+            tool = payload.get("tool_name", "tool")
+            return f"{prefix}← {tool} failed: {_tool_error(payload)}"
+        case _:
+            compact = json.dumps(
+                _redact(dict(payload)), default=str, ensure_ascii=False
+            )
+            return f"{prefix}· {name} {compact}"
 
 
 def trace_event_is_visible(event: AgentTraceEvent, detail: TraceDetail) -> bool:
@@ -315,14 +311,16 @@ def _format_arguments(raw: object) -> str:
     arguments = _parse_arguments(raw)
     if arguments is None:
         return "<unavailable>" if raw else ""
-    redacted = cast(dict[str, object], _redact(arguments))
+    redacted = _redact(arguments)
+    if not isinstance(redacted, Mapping):
+        return ""
     parts = [f"{key}={_compact(value, 72)}" for key, value in redacted.items()]
     return _truncate(", ".join(parts), 220)
 
 
 def _parse_arguments(raw: object) -> dict[str, object] | None:
     if isinstance(raw, dict) and all(isinstance(key, str) for key in raw):
-        return cast(dict[str, object], raw)
+        return {str(key): value for key, value in raw.items()}
     if not isinstance(raw, str):
         return None
     try:
@@ -336,8 +334,9 @@ def _parse_arguments(raw: object) -> dict[str, object] | None:
 
 def _redact(value: object, key: str = "") -> object:
     normalized_key = key.casefold().replace("-", "_")
-    is_token = normalized_key.endswith("token")
-    if is_token or any(part in normalized_key for part in _SENSITIVE_PARTS):
+    if normalized_key.endswith("token") or any(
+        part in normalized_key for part in _SENSITIVE_PARTS
+    ):
         return "<redacted>"
     if isinstance(value, str) and normalized_key in {
         "tool_arguments",
@@ -346,10 +345,7 @@ def _redact(value: object, key: str = "") -> object:
         parsed = _parse_arguments(value)
         return _redact(parsed) if parsed is not None else "<unavailable>"
     if isinstance(value, Mapping):
-        return {
-            str(item_key): _redact(item, str(item_key))
-            for item_key, item in value.items()
-        }
+        return {str(k): _redact(v, str(k)) for k, v in value.items()}
     if isinstance(value, list):
         return [_redact(item) for item in value]
     if isinstance(value, tuple):
@@ -364,10 +360,8 @@ def _compact(value: object, limit: int) -> str:
 
 def _tool_error(payload: Mapping[str, object]) -> str:
     result = payload.get("result")
-    if isinstance(result, Mapping):
-        error = cast(Mapping[str, object], result).get("error")
-        if error:
-            return str(error)
+    if isinstance(result, Mapping) and (error := result.get("error")):
+        return str(error)
     return "tool returned an error"
 
 

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import socket
 import threading
+from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -255,7 +256,7 @@ def test_private_ipc_authenticated_and_closed(
     registry, monkeypatch, without_peer_credentials
 ):
     if without_peer_credentials:
-        monkeypatch.delattr(socket, "SO_PEERCRED", raising=False)
+        monkeypatch.setattr("yoke.agent_runs.server.PEER_CREDENTIALS", False)
     token = registry.capability(Owner("owner"))
     host = Binding(token=token, registry=registry)
     address = host.endpoint()
@@ -276,7 +277,7 @@ def test_private_ipc_authenticated_and_closed(
 
 
 def test_authenticated_loopback_fallback(registry, monkeypatch):
-    monkeypatch.delattr(socket, "SO_PEERCRED", raising=False)
+    monkeypatch.setattr("yoke.agent_runs.server.PEER_CREDENTIALS", False)
     root = registry.capability(Owner("owner"))
     host = Binding(token=root, registry=registry)
     assert host.endpoint().startswith("tcp:")
@@ -320,6 +321,7 @@ def test_close_interrupts_an_idle_listener(registry):
     ready = threading.Event()
 
     class LongAcceptServer(Server):
+        @override
         def _serve(self):
             self.socket.settimeout(60)
             ready.set()

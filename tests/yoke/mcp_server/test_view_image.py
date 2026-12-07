@@ -4,25 +4,26 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from io import BytesIO
 import math
+from io import BytesIO
 from pathlib import Path
 
+import pytest
 from mcp.types import ImageContent
 from PIL import Image
-import pytest
 
 from yoke.mcp_server.config import MCPServerConfig
-from yoke.mcp_server.files import MAX_VIEW_IMAGE_BYTES
-from yoke.mcp_server.files import MAX_VIEW_IMAGE_WIRE_BYTES
-from yoke.mcp_server.files import MAX_VIEW_IMAGE_WIRE_OVERHEAD
-from yoke.mcp_server.files import read_image_bytes
-from yoke.mcp_server.files import validate_image_bytes
-from yoke.mcp_server.files import ViewImageError
+from yoke.mcp_server.files import (
+    MAX_VIEW_IMAGE_BYTES,
+    MAX_VIEW_IMAGE_WIRE_BYTES,
+    MAX_VIEW_IMAGE_WIRE_OVERHEAD,
+    ViewImageError,
+    read_image_bytes,
+    validate_image_bytes,
+)
 from yoke.mcp_server.server import create_service
 
-from .helpers import memory_client
-from .helpers import structured
+from .helpers import memory_client, structured
 
 
 def _image_bytes(image_format: str, *, size: tuple[int, int] = (3, 2)) -> bytes:

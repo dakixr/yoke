@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import signal
 import sys
-from contextlib import suppress
 from collections.abc import Callable
+from contextlib import suppress
 
 from acp import run_agent
 
@@ -23,10 +23,8 @@ async def _run(native: NativeClient, *, lease_client: str | None) -> None:
     loop = asyncio.get_running_loop()
     if task is not None:
         for sig in (signal.SIGTERM, signal.SIGINT):
-            try:
+            with suppress(NotImplementedError, RuntimeError):
                 loop.add_signal_handler(sig, task.cancel)
-            except (NotImplementedError, RuntimeError):
-                pass
     if lease_client is not None:
         from yoke.daemon.lease import hold_lease
 
@@ -56,7 +54,7 @@ def _serve(
         asyncio.run(_run(native_factory(), lease_client=lease_client))
     except asyncio.CancelledError:
         return 0
-    except Exception:  # noqa: BLE001 - never leak credentials or native payloads
+    except Exception:  # noqa: BLE001 - top-level boundary prints a generic failure without leaking environment details
         print(
             "Yoke ACP failed; check daemon availability and ACP environment settings.",
             file=sys.stderr,

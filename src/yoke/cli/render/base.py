@@ -5,9 +5,7 @@ from __future__ import annotations
 import json
 import os
 import textwrap
-from typing import Protocol
-from typing import TextIO
-from typing import cast
+from typing import Protocol, TextIO, cast
 
 from rich.console import Console
 from rich.text import Text
@@ -199,10 +197,11 @@ def format_user_prompt_block(console: Console, prompt: str) -> Text:
             drop_whitespace=False,
         )
         wrapped_lines.extend(wrapped or [""])
-    block_lines: list[str] = [" " * width]
-    for line in wrapped_lines:
-        block_lines.append(line.ljust(content_width))
-    block_lines.append(" " * width)
+    block_lines: list[str] = [
+        " " * width,
+        *(line.ljust(content_width) for line in wrapped_lines),
+        " " * width,
+    ]
     return Text("\n".join(block_lines), style="bold bright_white on #41454c")
 
 

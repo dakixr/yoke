@@ -129,13 +129,10 @@ MCP also revokes Python's bridge token and cancels its managed child operations.
 Cancellation does not create a new output cursor, so keep the last cursor from
 execution, reading, or input when final output matters.
 
-Update callers using `exec_command`, `exec_python`, `write_stdin`, or
-`process_io`; these are not callable aliases. Remove execution-level
-`yield-time_ms` or `wait_ms`, choose semantic `mode` at launch, and use
-`process_read.wait_ms` for explicit follow-up waits. Replace empty-input polls
-with cursor-based `process_read` calls. See the
-[shared process reference](../../../../docs/process-tools.md) for result reasons,
-cursor errors, retention, and the full migration table.
+Choose `mode` when launching with `command_exec` or `python_exec`. Use
+`process_read.wait_ms` for follow-up waits and `process_input` to send nonempty
+input. See the [shared process reference](../../../../docs/process-tools.md)
+for result reasons, cursor errors, and retention.
 
 ## Durable state
 

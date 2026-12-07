@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager, suppress
-from contextvars import ContextVar
 import threading
 import time
+from collections.abc import Generator
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 
+from yoke.agent.models import TokenUsage
 from yoke.agent_runs.context import Binding
 from yoke.agent_runs.protocol import OPERATION_TIMEOUT, RegistrationError
-from yoke.agent.models import TokenUsage
 
 HEARTBEAT_SECONDS = 5.0
 MAX_COUNT = 2**53 - 1
@@ -20,7 +20,7 @@ _ACTIVE_REPORTER: ContextVar[Reporter | None] = ContextVar(
 
 
 @contextmanager
-def bind_reporter(reporter: Reporter) -> Iterator[None]:
+def bind_reporter(reporter: Reporter) -> Generator[None]:
     token = _ACTIVE_REPORTER.set(reporter)
     try:
         yield
@@ -88,20 +88,22 @@ class Reporter:
                 self.binding.call(frame)
 
     def usage(self, usage: TokenUsage | None) -> None:
-        values = {
-            "inputTokens": getattr(usage, "input_tokens", None),
-            "outputTokens": getattr(usage, "output_tokens", None),
-            "cachedInputTokens": getattr(usage, "cached_input_tokens", None),
-            "reasoningOutputTokens": getattr(usage, "reasoning_tokens", None),
-        }
-        total = getattr(usage, "total_tokens", None)
+        if usage is None:
+            usage = TokenUsage()
+        total = usage.total_tokens
         if (
             total is None
-            and type(values["inputTokens"]) is int
-            and type(values["outputTokens"]) is int
+            and usage.input_tokens is not None
+            and usage.output_tokens is not None
         ):
-            total = values["inputTokens"] + values["outputTokens"]
-        values["totalTokens"] = total
+            total = usage.input_tokens + usage.output_tokens
+        values: dict[str, int | None] = {
+            "inputTokens": usage.input_tokens,
+            "outputTokens": usage.output_tokens,
+            "cachedInputTokens": usage.cached_input_tokens,
+            "reasoningOutputTokens": usage.reasoning_tokens,
+            "totalTokens": total,
+        }
         with self._lock:
             for key, value in values.items():
                 if type(value) is not int or value < 0:

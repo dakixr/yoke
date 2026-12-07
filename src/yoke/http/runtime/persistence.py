@@ -60,8 +60,7 @@ class TurnPersistence:
 
     def snapshot(self) -> SessionReadSnapshot:
         """Return the shared parsed snapshot and keep event location current."""
-        snapshot = self.read_cache.get(self.session_id)
-        return snapshot
+        return self.read_cache.get(self.session_id)
 
     def persist_entries(
         self,

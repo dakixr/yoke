@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 
 from yoke.agent.loop.agent import RuntimeAgent
@@ -30,7 +30,7 @@ def http_session_usage_metric_context(
     prompt: str = "",
     *,
     surface: UsageSurface | None = None,
-) -> Iterator[UsageMetricContext]:
+) -> Generator[UsageMetricContext]:
     """Attribute an HTTP-owned provider call to its Yoke session."""
     with usage_metric_context(
         surface=surface or current_usage_metric_context().surface or "web",

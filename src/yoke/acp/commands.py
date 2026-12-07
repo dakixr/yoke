@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import json
-from typing import Any, TYPE_CHECKING
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from typing import TYPE_CHECKING
 from urllib.parse import quote
 
 from acp import schema as s
+from pydantic import BaseModel
 
 if TYPE_CHECKING:
     from yoke.acp.bridge import YokeAcpAgent
 
-COMMANDS = {
+type _CommandHandler = Callable[[YokeAcpAgent, str, str], Awaitable[object]]
+
+COMMANDS: dict[str, tuple[str, str | None]] = {
     "compact": ("Compact older conversation context", None),
     "info": ("Show session metadata", None),
     "title": ("Set the session title", "New title"),
@@ -27,101 +31,131 @@ COMMANDS = {
 }
 
 
-def available_commands(skills: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [
+def available_commands(
+    skills: Sequence[Mapping[str, object]],
+) -> list[dict[str, object]]:
+    builtin: list[dict[str, object]] = [
         {
             "name": name,
             "description": description,
             **({"input": {"hint": hint}} if hint else {}),
         }
         for name, (description, hint) in COMMANDS.items()
-    ] + [
-        {"name": "$" + skill["name"], "description": skill["description"]}
+    ]
+    skill_cmds: list[dict[str, object]] = [
+        {"name": f"${skill['name']}", "description": skill["description"]}
         for skill in skills
     ]
+    return builtin + skill_cmds
+
+
+async def _cmd_compact(agent: YokeAcpAgent, session_id: str, _arg: str) -> str:
+    native = agent.native
+    await native.data(
+        "POST", native.path(session_id, "/compact"), json={"reason": "manual"}
+    )
+    status = await native.record(
+        "POST", native.path(session_id, "/wait?timeoutMs=30000")
+    )
+    if status["state"] == "error":
+        return "Compaction failed: " + str(status.get("error"))
+    if status["state"] != "idle":
+        return "Compaction is still running."
+    return "Compaction finished. Older context was summarized if needed."
+
+
+async def _cmd_title(agent: YokeAcpAgent, session_id: str, argument: str) -> object:
+    return await agent.native.data(
+        "PATCH", agent.native.path(session_id), json={"title": argument}
+    )
+
+
+async def _cmd_model(agent: YokeAcpAgent, session_id: str, argument: str) -> object:
+    selection = argument.split()
+    if selection:
+        await agent.set_config_option_unlocked("model", session_id, selection[0])
+        if len(selection) > 1:
+            await agent.set_config_option_unlocked(
+                "reasoningEffort", session_id, selection[1]
+            )
+    return agent.options(session_id)
+
+
+async def _cmd_skill(agent: YokeAcpAgent, session_id: str, argument: str) -> object:
+    return await agent.native.data(
+        "POST",
+        agent.native.path(
+            session_id, "/skill/" + quote(argument, safe="") + "/activate"
+        ),
+        json={},
+    )
+
+
+async def _cmd_shortcuts(_agent: YokeAcpAgent, _session_id: str, _arg: str) -> str:
+    return "\n".join(f"/{name} - {desc}" for name, (desc, _) in COMMANDS.items())
+
+
+async def _cmd_info(agent: YokeAcpAgent, session_id: str, _arg: str) -> object:
+    return await agent.native.data("GET", agent.native.path(session_id))
+
+
+async def _cmd_mcp(agent: YokeAcpAgent, session_id: str, _arg: str) -> object:
+    return await agent.native.data("GET", agent.native.path(session_id, "/mcp"))
+
+
+async def _cmd_ps(agent: YokeAcpAgent, session_id: str, _arg: str) -> object:
+    return await agent.native.data("GET", "process", params={"sessionID": session_id})
+
+
+async def _cmd_agents(agent: YokeAcpAgent, session_id: str, _arg: str) -> object:
+    return await agent.native.data("GET", "agent-run", params={"sessionID": session_id})
+
+
+_HANDLERS: dict[str, _CommandHandler] = {
+    "compact": _cmd_compact,
+    "title": _cmd_title,
+    "model": _cmd_model,
+    "skill": _cmd_skill,
+    "shortcuts": _cmd_shortcuts,
+    "info": _cmd_info,
+    "mcp": _cmd_mcp,
+    "ps": _cmd_ps,
+    "agents": _cmd_agents,
+}
+
+
+def _parse_command(blocks: Sequence[object]) -> tuple[_CommandHandler, str] | None:
+    if len(blocks) != 1:
+        return None
+    first = blocks[0]
+    block = first.model_dump() if isinstance(first, BaseModel) else first
+    if not isinstance(block, Mapping) or block.get("type") != "text":
+        return None
+    raw_text = block.get("text")
+    if not isinstance(raw_text, str):
+        return None
+    command, _, argument = raw_text.strip().partition(" ")
+    if not command.startswith("/"):
+        return None
+    handler = _HANDLERS.get(command[1:])
+    return (handler, argument) if handler is not None else None
 
 
 async def run_command(
-    agent: YokeAcpAgent, session_id: str, blocks: list[Any]
+    agent: YokeAcpAgent, session_id: str, blocks: Sequence[object]
 ) -> s.PromptResponse | None:
-    if len(blocks) != 1:
+    parsed = _parse_command(blocks)
+    if parsed is None:
         return None
-    block = blocks[0].model_dump() if hasattr(blocks[0], "model_dump") else blocks[0]
-    if block.get("type") != "text":
-        return None
-    text = block.get("text", "").strip()
-    command, _, argument = text.partition(" ")
-    if not command.startswith("/") or command[1:] not in COMMANDS:
-        return None
-    command = command[1:]
-    native = agent.native
+    handler, argument = parsed
     async with agent.exclusive(session_id):
-        if command == "compact":
-            await native.data(
-                "POST", native.path(session_id, "/compact"), json={"reason": "manual"}
-            )
-            status = await native.data(
-                "POST", native.path(session_id, "/wait?timeoutMs=30000")
-            )
-            result: Any = (
-                "Compaction failed: " + str(status.get("error"))
-                if status["state"] == "error"
-                else "Compaction is still running."
-                if status["state"] != "idle"
-                else "Compaction finished. Older context was summarized if needed."
-            )
-        elif command == "title":
-            result = await native.data(
-                "PATCH", native.path(session_id), json={"title": argument}
-            )
-        elif command == "model":
-            selection = argument.split()
-            if selection:
-                await agent.set_config_option_unlocked(
-                    "model", session_id, selection[0]
-                )
-                if len(selection) > 1:
-                    await agent.set_config_option_unlocked(
-                        "reasoningEffort", session_id, selection[1]
-                    )
-            result = agent.options(session_id)
-        elif command == "skill":
-            result = await native.data(
-                "POST",
-                native.path(
-                    session_id, "/skill/" + quote(argument, safe="") + "/activate"
-                ),
-                json={},
-            )
-        elif command == "shortcuts":
-            result = "\n".join(
-                "/" + name + " - " + value[0] for name, value in COMMANDS.items()
-            )
-        else:
-            suffix = {
-                "info": "",
-                "ps": "/process",
-                "agents": "/agent-run",
-                "mcp": "/mcp",
-            }[command]
-            if command in {"agents", "ps"}:
-                result = await native.data(
-                    "GET",
-                    "agent-run" if command == "agents" else "process",
-                    params={"sessionID": session_id},
-                )
-            else:
-                result = await native.data("GET", native.path(session_id, suffix))
+        result = await handler(agent, session_id, argument)
+        text = result if isinstance(result, str) else json.dumps(result, indent=2)
         await agent.update(
             session_id,
             {
                 "sessionUpdate": "agent_message_chunk",
-                "content": {
-                    "type": "text",
-                    "text": result
-                    if isinstance(result, str)
-                    else json.dumps(result, indent=2),
-                },
+                "content": {"type": "text", "text": text},
             },
         )
         await agent.notifications.refresh(session_id)

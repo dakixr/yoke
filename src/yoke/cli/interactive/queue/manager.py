@@ -6,8 +6,12 @@ import textwrap
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from prompt_toolkit.key_binding import KeyBindingsBase
+
+if TYPE_CHECKING:
+    from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
 
 from yoke.cli.interactive.common import PendingPrompt
 from yoke.cli.runtime.terminal_output_gate import (
@@ -59,7 +63,140 @@ def open_queue_manager(
             return result
 
 
-def _run_queue_manager(  # noqa: C901
+type _KeyHandler = Callable[[KeyPressEvent], None]
+
+
+class _QueueManagerController:
+    """Own the queue edits made during one fullscreen manager run."""
+
+    def __init__(
+        self,
+        state: QueueManagerState,
+        *,
+        prompts: Sequence[PendingPrompt],
+        changed: bool,
+    ) -> None:
+        self._state = state
+        self._original = prompts
+        self._changed = changed
+
+    def bind(self, key_bindings: KeyBindings) -> None:
+        """Register every queue manager key in its established order."""
+        handlers: tuple[tuple[tuple[tuple[str, ...], ...], _KeyHandler], ...] = (
+            ((("j",), ("down",)), self._move_down),
+            ((("k",), ("up",)), self._move_up),
+            ((("e",), ("enter",)), self._edit),
+            ((("delete",), ("d",)), self._delete),
+            ((("p",),), self._promote),
+            ((("s",),), self._toggle_steering),
+            ((("space",),), self._toggle_paused),
+            ((("escape", "up"), ("c-k",)), self._move_item_up),
+            ((("escape", "down"), ("c-j",)), self._move_item_down),
+            ((("c-c",), ("escape",)), self._cancel),
+            ((("c-q",), ("q",)), self._save_and_close),
+        )
+        for sequences, handler in handlers:
+            for keys in sequences:
+                key_bindings.add(*keys)(handler)
+
+    def _selected_prompt(self) -> PendingPrompt | None:
+        state = self._state
+        if not state.prompts:
+            return None
+        state.selected_index = min(state.selected_index, len(state.prompts) - 1)
+        return state.prompts[state.selected_index]
+
+    def _mutate(self, message: str) -> None:
+        self._changed = True
+        self._state.notice = message
+
+    def _move_down(self, event: KeyPressEvent) -> None:
+        state = self._state
+        if state.prompts:
+            state.selected_index = min(len(state.prompts) - 1, state.selected_index + 1)
+        event.app.invalidate()
+
+    def _move_up(self, event: KeyPressEvent) -> None:
+        self._state.selected_index = max(0, self._state.selected_index - 1)
+        event.app.invalidate()
+
+    def _edit(self, event: KeyPressEvent) -> None:
+        selected = self._selected_prompt()
+        if selected is None:
+            self._state.notice = "Queue is empty."
+            event.app.invalidate()
+            return
+        event.app.exit(result=_QueueManagerEditRequest(self._state.selected_index))
+
+    def _delete(self, event: KeyPressEvent) -> None:
+        state = self._state
+        if self._selected_prompt() is None:
+            return
+        state.prompts.pop(state.selected_index)
+        state.selected_index = max(0, min(state.selected_index, len(state.prompts) - 1))
+        self._mutate("Deleted queue item.")
+        event.app.invalidate()
+
+    def _promote(self, event: KeyPressEvent) -> None:
+        state = self._state
+        if self._selected_prompt() is None:
+            return
+        move_queue_item(state.prompts, state.selected_index, 0)
+        state.selected_index = 0
+        self._mutate("Promoted item to next.")
+        event.app.invalidate()
+
+    def _toggle_steering(self, event: KeyPressEvent) -> None:
+        state = self._state
+        selected = self._selected_prompt()
+        if selected is None:
+            return
+        selected.kind = "queued" if selected.kind == "steering" else "steering"
+        if selected.kind == "steering":
+            state.prompts.pop(state.selected_index)
+            state.prompts.insert(_first_non_steering_index(state.prompts), selected)
+            state.selected_index = state.prompts.index(selected)
+        self._mutate(f"Marked item as {selected.kind}.")
+        event.app.invalidate()
+
+    def _toggle_paused(self, event: KeyPressEvent) -> None:
+        selected = self._selected_prompt()
+        if selected is None:
+            return
+        selected.paused = not selected.paused
+        self._mutate("Paused item." if selected.paused else "Resumed item.")
+        event.app.invalidate()
+
+    def _move_item_up(self, event: KeyPressEvent) -> None:
+        state = self._state
+        if state.selected_index <= 0:
+            return
+        index = state.selected_index
+        move_queue_item(state.prompts, index, index - 1)
+        state.selected_index -= 1
+        self._mutate("Moved item up.")
+        event.app.invalidate()
+
+    def _move_item_down(self, event: KeyPressEvent) -> None:
+        state = self._state
+        if state.selected_index >= len(state.prompts) - 1:
+            return
+        index = state.selected_index
+        move_queue_item(state.prompts, index, index + 1, after=True)
+        state.selected_index += 1
+        self._mutate("Moved item down.")
+        event.app.invalidate()
+
+    def _cancel(self, event: KeyPressEvent) -> None:
+        event.app.exit(result=None)
+
+    def _save_and_close(self, event: KeyPressEvent) -> None:
+        event.app.exit(
+            result=self._state.prompts if self._changed else list(self._original)
+        )
+
+
+def _run_queue_manager(
     state: QueueManagerState,
     *,
     prompts: Sequence[PendingPrompt],
@@ -74,118 +211,10 @@ def _run_queue_manager(  # noqa: C901
     from prompt_toolkit.layout.controls import FormattedTextControl
 
     key_bindings = KeyBindings()
-
-    def selected_prompt() -> PendingPrompt | None:
-        if not state.prompts:
-            return None
-        state.selected_index = min(state.selected_index, len(state.prompts) - 1)
-        return state.prompts[state.selected_index]
-
-    def mutate(message: str) -> None:
-        nonlocal changed
-        changed = True
-        state.notice = message
+    _QueueManagerController(state, prompts=prompts, changed=changed).bind(key_bindings)
 
     def formatted_rows() -> HTML:
         return HTML(render_queue_manager_html(state))
-
-    @key_bindings.add("down")
-    @key_bindings.add("j")
-    def _move_down(event) -> None:
-        if state.prompts:
-            state.selected_index = min(len(state.prompts) - 1, state.selected_index + 1)
-        event.app.invalidate()
-
-    @key_bindings.add("up")
-    @key_bindings.add("k")
-    def _move_up(event) -> None:
-        state.selected_index = max(0, state.selected_index - 1)
-        event.app.invalidate()
-
-    @key_bindings.add("enter")
-    @key_bindings.add("e")
-    def _edit(event) -> None:
-        selected = selected_prompt()
-        if selected is None:
-            state.notice = "Queue is empty."
-            event.app.invalidate()
-            return
-        event.app.exit(result=_QueueManagerEditRequest(state.selected_index))
-
-    @key_bindings.add("d")
-    @key_bindings.add("delete")
-    def _delete(event) -> None:
-        selected = selected_prompt()
-        if selected is None:
-            return
-        state.prompts.pop(state.selected_index)
-        state.selected_index = max(0, min(state.selected_index, len(state.prompts) - 1))
-        mutate("Deleted queue item.")
-        event.app.invalidate()
-
-    @key_bindings.add("p")
-    def _promote(event) -> None:
-        selected = selected_prompt()
-        if selected is None:
-            return
-        move_queue_item(state.prompts, state.selected_index, 0)
-        state.selected_index = 0
-        mutate("Promoted item to next.")
-        event.app.invalidate()
-
-    @key_bindings.add("s")
-    def _toggle_steering(event) -> None:
-        selected = selected_prompt()
-        if selected is None:
-            return
-        selected.kind = "queued" if selected.kind == "steering" else "steering"
-        if selected.kind == "steering":
-            state.prompts.pop(state.selected_index)
-            state.prompts.insert(_first_non_steering_index(state.prompts), selected)
-            state.selected_index = state.prompts.index(selected)
-        mutate(f"Marked item as {selected.kind}.")
-        event.app.invalidate()
-
-    @key_bindings.add("space")
-    def _toggle_paused(event) -> None:
-        selected = selected_prompt()
-        if selected is None:
-            return
-        selected.paused = not selected.paused
-        mutate("Paused item." if selected.paused else "Resumed item.")
-        event.app.invalidate()
-
-    @key_bindings.add("c-k")
-    @key_bindings.add("escape", "up")
-    def _move_item_up(event) -> None:
-        if state.selected_index <= 0:
-            return
-        index = state.selected_index
-        move_queue_item(state.prompts, index, index - 1)
-        state.selected_index -= 1
-        mutate("Moved item up.")
-        event.app.invalidate()
-
-    @key_bindings.add("c-j")
-    @key_bindings.add("escape", "down")
-    def _move_item_down(event) -> None:
-        if state.selected_index >= len(state.prompts) - 1:
-            return
-        index = state.selected_index
-        move_queue_item(state.prompts, index, index + 1, after=True)
-        state.selected_index += 1
-        mutate("Moved item down.")
-        event.app.invalidate()
-
-    @key_bindings.add("escape")
-    @key_bindings.add("c-c")
-    def _cancel(event) -> None:
-        event.app.exit(result=None)
-
-    @key_bindings.add("q")
-    @key_bindings.add("c-q")
-    def _save_and_close(event) -> None:
-        event.app.exit(result=state.prompts if changed else list(prompts))
 
     control = FormattedTextControl(formatted_rows, focusable=True)
     app: Application[list[PendingPrompt] | _QueueManagerEditRequest | None] = (
@@ -196,9 +225,11 @@ def _run_queue_manager(  # noqa: C901
             mouse_support=False,
         )
     )
-    with suppress(EOFError, KeyboardInterrupt):
-        with suppress_terminal_output_for_fullscreen():
-            return app.run()
+    with (
+        suppress(EOFError, KeyboardInterrupt),
+        suppress_terminal_output_for_fullscreen(),
+    ):
+        return app.run()
     return None
 
 
@@ -211,7 +242,7 @@ def edit_queue_prompt(prompt: PendingPrompt) -> PendingPrompt | None:
     with suppress(EOFError, KeyboardInterrupt):
         with suppress_terminal_output_for_fullscreen():
             edited = session.prompt(
-                "edit queued prompt › ",
+                "edit queued prompt \u203a ",
                 default=prompt.prompt,
                 key_bindings=key_bindings,
                 bottom_toolbar=("Enter saves · Ctrl+J newline · Ctrl+C cancels"),
@@ -233,11 +264,11 @@ def queue_edit_key_bindings() -> KeyBindingsBase:
     key_bindings = KeyBindings()
 
     @key_bindings.add("enter")
-    def _save(event) -> None:
+    def _save(event: KeyPressEvent) -> None:
         event.current_buffer.validate_and_handle()
 
     @key_bindings.add("c-j")
-    def _insert_newline(event) -> None:
+    def _insert_newline(event: KeyPressEvent) -> None:
         event.current_buffer.insert_text("\n")
 
     return key_bindings
@@ -276,8 +307,7 @@ def render_queue_manager_html(state: QueueManagerState) -> str:
     if selected is None:
         lines.append("<ansidim>Nothing selected.</ansidim>")
     else:
-        for line in _wrap(selected.prompt, 100)[:18]:
-            lines.append(_escape(line))
+        lines.extend(_escape(line) for line in _wrap(selected.prompt, 100)[:18])
     if state.notice:
         lines.append("")
         lines.append(f"<ansiyellow>{_escape(state.notice)}</ansiyellow>")

@@ -6,11 +6,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from yoke.ai.providers.base import ProviderModelInfo
-from yoke.cli.config import CLIArgs
-from yoke.cli.config.providers import BUILTIN_PROVIDER_NAMES
-from yoke.cli.config.providers import list_builtin_provider_models
-from yoke.cli.providers import available_custom_provider_names
-from yoke.cli.providers import list_custom_provider_models
+from yoke.cli.config.providers import (
+    BUILTIN_PROVIDER_NAMES,
+    list_builtin_provider_models,
+)
+from yoke.cli.providers import (
+    available_custom_provider_names,
+    list_custom_provider_models,
+)
 
 
 @dataclass(slots=True, frozen=True)
@@ -43,7 +46,6 @@ def parse_provider_model_identifier(value: str) -> tuple[str, str]:
 
 def list_all_provider_model_choices(
     *,
-    args: CLIArgs,
     home: Path | None = None,
 ) -> list[ProviderModelChoice]:
     """Return provider-qualified model choices across all providers."""

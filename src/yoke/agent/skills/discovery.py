@@ -14,8 +14,6 @@ _NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 class SkillDiscoveryError(ValueError):
     """Raised when a skill directory cannot be loaded."""
 
-    pass
-
 
 def builtin_skill_dir() -> Path:
     """Return the directory containing built-in skills shipped with yoke."""

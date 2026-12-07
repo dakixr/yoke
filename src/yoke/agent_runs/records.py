@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from hashlib import sha256
-import math
 from typing import cast
 
 from yoke.agent_runs.lifetime import Lifetime

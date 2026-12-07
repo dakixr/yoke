@@ -2,24 +2,24 @@
 
 from __future__ import annotations
 
-import logging
-
 import json
-from collections.abc import Sequence
+import logging
+from collections.abc import Callable, Sequence
 
 from pydantic import ValidationError
 
-from yoke.agent.loop.types import AfterToolCallContext
-from yoke.agent.loop.types import AfterToolCallHook
-from yoke.agent.loop.types import BeforeToolCallContext
-from yoke.agent.loop.types import BeforeToolCallHook
-from yoke.agent.loop.types import ImmediateToolResult
-from yoke.agent.loop.types import PreparedToolCall
-from yoke.agent.loop.types import StopRequested
-from yoke.agent.models import AgentContext
-from yoke.agent.models import ToolCall
+from yoke.agent.loop.types import (
+    AfterToolCallContext,
+    AfterToolCallHook,
+    AgentEventHandler,
+    BeforeToolCallContext,
+    BeforeToolCallHook,
+    ImmediateToolResult,
+    PreparedToolCall,
+    StopRequested,
+)
+from yoke.agent.models import AgentContext, ToolCall
 from yoke.agent.tools import LocalTool
-
 
 logger = logging.getLogger(__name__)
 
@@ -82,16 +82,13 @@ def execute_tool(
     try:
         invocation = prepare_tool(tools, name, arguments)
         if cancel_requested is not None:
-            invocation._context = {
-                **invocation._context,
-                "cancel_requested": cancel_requested,
-            }
+            invocation.bind_value("cancel_requested", cancel_requested)
         return invocation.execute()
     except KeyError as exc:
         return {"ok": False, "error": str(exc)}
     except ValidationError as exc:
         return {"ok": False, "error": f"Invalid tool payload: {exc}"}
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - tool failures are returned to the model as error results
         return {"ok": False, "error": str(exc)}
 
 
@@ -101,9 +98,9 @@ def prepare_tool_calls(
     iteration: int,
     context: AgentContext,
     tool_calls: list[ToolCall],
-    emit,
+    emit: AgentEventHandler,
     stop_requested: StopRequested | None,
-    raise_if_stopped,
+    raise_if_stopped: Callable[[StopRequested | None], None],
     before_tool_call: BeforeToolCallHook | None,
 ) -> list[PreparedToolCall | ImmediateToolResult]:
     """Prepare tool invocations and apply pre-execution hooks."""
@@ -152,7 +149,7 @@ def prepare_tool_calls(
                     )
                     arguments = invocation.model_dump(by_alias=True, exclude_none=True)
             prepared.append(PreparedToolCall(tool_call=tool_call, arguments=arguments))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - a failed preparation becomes an immediate tool result
             prepared.append(
                 ImmediateToolResult(
                     tool_call=tool_call,
@@ -170,7 +167,7 @@ def finalize_tool_result(
     arguments: dict[str, object],
     result: dict[str, object],
     context: AgentContext,
-    emit,
+    emit: AgentEventHandler,
     after_tool_call: AfterToolCallHook | None,
     provider_result_projection: str | None = None,
 ) -> tuple[dict[str, object], str | None]:
@@ -178,14 +175,14 @@ def finalize_tool_result(
     finalized = dict(result)
     try:
         invocation = prepare_tool(tools, tool_call.function.name, arguments)
-    except Exception:
+    except Exception:  # noqa: BLE001 - the tool result already reports model mistakes
         # Unknown tools and invalid arguments are ordinary model mistakes; the
         # tool result already reports them to the model.
         logger.debug("Skipping result hooks for tool %s", tool_call.function.name)
     else:
         try:
             invocation.apply_result(context, finalized)
-        except Exception:
+        except Exception:  # noqa: BLE001 - result side effects must not fail the turn
             logger.warning(
                 "Could not apply result for tool %s",
                 tool_call.function.name,

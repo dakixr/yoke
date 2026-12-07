@@ -16,6 +16,11 @@ from dataclasses import asdict, dataclass
 
 from yoke.daemon.paths import DaemonPaths
 
+if sys.platform == "win32":
+    _O_NOFOLLOW = 0
+else:
+    _O_NOFOLLOW = os.O_NOFOLLOW
+
 
 def _lock(fd: int, *, shared: bool = False) -> None:
     if sys.platform == "win32":
@@ -75,9 +80,7 @@ class InstanceLock:
         probing the lock; a live daemon holds it far longer than this.
         """
         paths.ensure()
-        fd = os.open(
-            paths.lock, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600
-        )
+        fd = os.open(paths.lock, os.O_CREAT | os.O_RDWR | _O_NOFOLLOW, 0o600)
         deadline = time.monotonic() + wait_seconds
         while True:
             try:
@@ -105,7 +108,7 @@ class InstanceLock:
 def daemon_alive(paths: DaemonPaths) -> bool:
     """Return whether some process holds the daemon lock right now."""
     try:
-        fd = os.open(paths.lock, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+        fd = os.open(paths.lock, os.O_RDWR | _O_NOFOLLOW)
     except FileNotFoundError:
         return False
     try:
@@ -125,7 +128,7 @@ def write_info(paths: DaemonPaths, info: DaemonInfo) -> None:
     temporary = paths.info.with_name(f".{paths.info.name}.{os.getpid()}.tmp")
     fd = os.open(
         temporary,
-        os.O_CREAT | os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0),
+        os.O_CREAT | os.O_WRONLY | os.O_TRUNC | _O_NOFOLLOW,
         0o600,
     )
     try:

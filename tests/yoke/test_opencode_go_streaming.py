@@ -4,17 +4,18 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from typing import override
 
 import httpx
 import pytest
 
 from yoke.agent.models import Message
 from yoke.ai.providers.base import ProviderCancelledError, ProviderError
-from yoke.ai.providers.opencode_go import OpenCodeGoConfig, OpenCodeGoProvider
 from yoke.ai.providers.openai_compat import (
     OpenAICompatibleConfig,
     OpenAICompatibleProvider,
 )
+from yoke.ai.providers.opencode_go import OpenCodeGoConfig, OpenCodeGoProvider
 
 
 def event(value: object) -> bytes:
@@ -43,6 +44,7 @@ def test_fragmented_interleaved_tools_reasoning_and_usage() -> None:
                         {
                             "index": 1,
                             "id": "b",
+                            "type": "custom",
                             "function": {"name": "read", "arguments": '{"path":'},
                         },
                         {
@@ -80,6 +82,7 @@ def test_fragmented_interleaved_tools_reasoning_and_usage() -> None:
     )
 
     class Fragments(httpx.SyncByteStream):
+        @override
         def __iter__(self) -> Iterator[bytes]:
             for i in range(0, len(body), 7):
                 yield body[i : i + 7]
@@ -90,6 +93,7 @@ def test_fragmented_interleaved_tools_reasoning_and_usage() -> None:
         assert message.content == "Hello world"
         assert message.reasoning_content == "check files"
         assert [c.id for c in message.tool_calls] == ["a", "b"]
+        assert [c.type for c in message.tool_calls] == ["function", "function"]
         assert [c.function.arguments for c in message.tool_calls] == [
             '{"q":"x"}',
             '{"path":"a.py"}',
@@ -99,6 +103,31 @@ def test_fragmented_interleaved_tools_reasoning_and_usage() -> None:
         assert message.usage.reasoning_tokens == 10
         assert message.usage.total_tokens == 120
         assert message.usage.model_id == "deepseek-v4.1-flash"
+    finally:
+        p.close()
+
+
+@pytest.mark.parametrize("empty_tool_calls", [None, {}, ""])
+def test_stream_ignores_non_object_usage_and_secondary_delta(
+    empty_tool_calls: object,
+) -> None:
+    body = (
+        event({"choices": {}})
+        + event(
+            {
+                "usage": 0,
+                "choices": [
+                    {"index": 1, "delta": None},
+                    {"delta": {"content": "hello", "tool_calls": empty_tool_calls}},
+                ],
+            }
+        )
+        + delta({}, "stop")
+        + b"data: [DONE]\n\n"
+    )
+    p = provider(lambda _: httpx.Response(200, content=body))
+    try:
+        assert p.complete([Message.user("hello")], []).content == "hello"
     finally:
         p.close()
 
@@ -139,12 +168,14 @@ def test_cancel_during_stream_closes_response() -> None:
     closed = False
 
     class Stream(httpx.SyncByteStream):
+        @override
         def __iter__(self) -> Iterator[bytes]:
             nonlocal cancelled
             yield delta({"content": "partial"})
             cancelled = True
             yield delta({}, "stop")
 
+        @override
         def close(self) -> None:
             nonlocal closed
             closed = True

@@ -9,12 +9,12 @@ import pytest
 
 from yoke.agent.loop import RuntimeAgent
 from yoke.agent.models import Message, ToolCall, ToolFunction
-from yoke.ai.providers.base import Provider
+from yoke.ai.providers.base import ProviderDefaults
 
 from .support import tools as local_tools
 
 
-class MistakenToolCalls(Provider):
+class MistakenToolCalls(ProviderDefaults):
     def __init__(self) -> None:
         self.calls = 0
 

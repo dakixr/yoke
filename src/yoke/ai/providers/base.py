@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol, Self, cast, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, Self, cast, override, runtime_checkable
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -29,7 +29,7 @@ _PROVIDER_EVENT_HANDLER: ContextVar[ProviderEventHandler | None] = ContextVar(
 @contextmanager
 def provider_event_handler(
     handler: ProviderEventHandler | None,
-) -> Iterator[None]:
+) -> Generator[None]:
     """Route provider telemetry from the current request to a handler."""
     token = _PROVIDER_EVENT_HANDLER.set(handler)
     try:
@@ -74,8 +74,6 @@ class ProviderRateLimitError(ProviderError):
 
 class ProviderServerError(ProviderError):
     """Error raised for 5xx server errors from the provider."""
-
-    pass
 
 
 class ProviderCancelledError(ProviderError):
@@ -158,7 +156,10 @@ class ProviderModelInfo(BaseModel):
 class ModelCatalogProvider(Protocol):
     """Protocol for providers that expose selectable model metadata."""
 
-    provider_name: str
+    @property
+    def provider_name(self) -> str:
+        """Return the provider's current name."""
+        ...
 
     def list_models(self) -> list[ProviderModelInfo]:
         """Return all selectable models for this provider."""
@@ -177,8 +178,26 @@ class ModelCatalogProvider(Protocol):
         ...
 
 
-class Provider(Protocol):
-    """Protocol for AI provider implementations."""
+@runtime_checkable
+class ImageGenerator(Protocol):
+    """Image generation surface offered by providers with hosted image tools."""
+
+    def generate_image(self, *, prompt: str) -> str:
+        """Return a base64-encoded image generated from the prompt."""
+        ...
+
+
+@runtime_checkable
+class ImageEditor(Protocol):
+    """Optional reference image support for a hosted image generator."""
+
+    def edit_image(self, *, prompt: str, image_urls: list[str]) -> str:
+        """Return a base64-encoded image generated from references and the prompt."""
+        ...
+
+
+class CompletionProvider(Protocol):
+    """The provider method needed for a direct, stateless completion."""
 
     def complete(
         self, messages: list[Message], tools: list[dict[str, object]]
@@ -187,14 +206,121 @@ class Provider(Protocol):
         ...
 
 
+@runtime_checkable
+class Provider(CompletionProvider, Protocol):
+    """Protocol for AI provider implementations.
+
+    Built-ins get every member from ``BaseProvider``. Other providers can
+    subclass ``ProviderDefaults`` and implement only ``complete()``. Provider
+    plugins are adapted at load time, so a plugin may return any object with
+    ``complete(messages, tools)``.
+    """
+
+    @property
+    def provider_name(self) -> str:
+        """Provider name used for attribution and model selection, or empty."""
+        ...
+
+    @property
+    def supports_image_inputs(self) -> bool | None:
+        """Whether the provider accepts image inputs, or None when unknown."""
+        ...
+
+    @property
+    def max_images_per_message(self) -> int | None:
+        """Maximum images in one provider message, or None for no limit."""
+        ...
+
+    @property
+    def image_generation(self) -> ImageGenerator | None:
+        """Hosted image generation, when the provider offers it."""
+        ...
+
+    def current_model_id(self) -> str | None:
+        """Return the selected model identifier, when known."""
+        ...
+
+    def current_model_info(self) -> ProviderModelInfo | None:
+        """Return catalog metadata for the selected model, when known."""
+        ...
+
+    def current_reasoning_effort(self) -> str | None:
+        """Return the selected reasoning effort, when known."""
+        ...
+
+    def fork_for_turn(self) -> Provider:
+        """Return a provider with independent request state."""
+        ...
+
+    def start_turn(self) -> None:
+        """Note that a new logical user turn is starting."""
+        ...
+
+    def set_session_id(self, session_id: str) -> None:
+        """Bind provider-side session state to a new identifier."""
+        ...
+
+    def close(self) -> None:
+        """Release provider resources."""
+        ...
+
+
+class ProviderDefaults:
+    """Defaults for every ``Provider`` member except ``complete()``.
+
+    The defaults describe a provider with no name, no model metadata, no
+    image generation, and no per-turn or session state. ``fork_for_turn``
+    returns the same instance, which makes ``fork_provider`` warn that request
+    state is shared.
+    """
+
+    provider_name: str = ""
+    supports_image_inputs: bool | None = None
+    max_images_per_message: int | None = None
+
+    @property
+    def image_generation(self) -> ImageGenerator | None:
+        """Return no image generator."""
+        return None
+
+    def current_model_id(self) -> str | None:
+        """Return no model identifier."""
+        return None
+
+    def current_model_info(self) -> ProviderModelInfo | None:
+        """Return no model metadata."""
+        return None
+
+    def current_reasoning_effort(self) -> str | None:
+        """Return no reasoning effort."""
+        return None
+
+    def fork_for_turn(self) -> Self:
+        """Share this instance; override to isolate request state."""
+        return self
+
+    def start_turn(self) -> None:
+        """Ignore turn boundaries."""
+
+    def set_session_id(self, session_id: str) -> None:
+        """Ignore session identifiers."""
+        del session_id
+
+    def close(self) -> None:
+        """Release nothing."""
+
+
 class ProviderModelConfig(Protocol):
-    """Public model fields exposed by every built-in provider configuration."""
+    """Mutable model fields on every built-in provider configuration."""
 
-    @property
-    def model(self) -> str: ...
+    model: str
+    reasoning_effort: str | None
 
-    @property
-    def reasoning_effort(self) -> str | None: ...
+
+class ProviderConfig(Protocol):
+    """The configuration copy operation used when a provider forks."""
+
+    def model_copy(self, *, deep: bool = False) -> Self: ...
 
 
 class Closeable(Protocol):
@@ -203,21 +329,38 @@ class Closeable(Protocol):
     def close(self) -> None: ...
 
 
-class BaseProvider[ConfigT: BaseModel, ClientT: Closeable]:
-    """Defaults for built-in providers; plugins can still implement Provider.
+class BaseProvider[ConfigT: ProviderConfig, ClientT: Closeable](ProviderDefaults):
+    """Defaults for built-in providers; other providers can use ProviderDefaults.
 
     Each subclass owns its config and transport. The two transport hooks cover
     construction and borrowing without introspecting private client state.
     """
 
     config: ConfigT
-    provider_name: str
     _client: ClientT
     _owns_client: bool
     _sleep: Callable[[float], None]
-    supports_image_inputs: bool | None = None
-    max_images_per_message: int | None = None
     supports_image_generation: bool = False
+
+    @property
+    @override
+    def image_generation(self) -> ImageGenerator | None:
+        """Return this provider when it declares hosted image generation."""
+        if self.supports_image_generation and isinstance(self, ImageGenerator):
+            return self
+        return None
+
+    @override
+    def current_model_id(self) -> str | None:
+        from yoke.ai.providers.plugin_adapter import provider_config_text
+
+        return provider_config_text(self.config, "model")
+
+    @override
+    def current_reasoning_effort(self) -> str | None:
+        from yoke.ai.providers.plugin_adapter import provider_config_text
+
+        return provider_config_text(self.config, "reasoning_effort")
 
     def _new_client(self) -> ClientT:
         raise NotImplementedError
@@ -225,6 +368,7 @@ class BaseProvider[ConfigT: BaseModel, ClientT: Closeable]:
     def _fork_client(self) -> httpx.Client | None:
         raise NotImplementedError
 
+    @override
     def fork_for_turn(self) -> Self:
         """Copy request state and preserve borrowed transport ownership."""
         factory = cast(Callable[..., Self], type(self))
@@ -234,19 +378,19 @@ class BaseProvider[ConfigT: BaseModel, ClientT: Closeable]:
             sleep=self._sleep,
         )
 
-    def list_models(self) -> list[ProviderModelInfo]:
-        raise NotImplementedError
-
     def set_model(self, model_id: str, *, reasoning_effort: str | None = None) -> None:
-        from yoke.ai.providers.model_selection import set_config_model_from_catalog
+        from yoke.ai.providers.model_selection import select_catalog_model
+        from yoke.ai.providers.plugin_adapter import apply_provider_config_selection
 
-        set_config_model_from_catalog(
-            self.config,
+        if not isinstance(self, ModelCatalogProvider):
+            raise ValueError("The current provider does not support model switching.")
+        selection = select_catalog_model(
             self.list_models(),
             provider_name=self.provider_name,
             model_id=model_id,
             reasoning_effort=reasoning_effort,
         )
+        apply_provider_config_selection(self.config, selection)
 
     def complete(
         self, messages: list[Message], tools: list[dict[str, object]]
@@ -292,6 +436,7 @@ class BaseProvider[ConfigT: BaseModel, ClientT: Closeable]:
         ):
             return action()
 
+    @override
     def close(self) -> None:
         if self._owns_client:
             self._client.close()
@@ -307,67 +452,40 @@ class ProviderIdentity:
 
 
 def provider_identity(provider: object) -> ProviderIdentity:
-    """Read provider metadata without guessing a name from its Python type."""
+    """Return provider metadata, with ``unknown`` for an unnamed provider."""
 
-    def text(value: object) -> str | None:
-        return value.strip() or None if isinstance(value, str) else None
+    if not isinstance(provider, Provider):
+        from yoke.ai.providers.plugin_adapter import read_provider_identity
 
-    if isinstance(provider, BaseProvider):
-        builtin = cast(BaseProvider[BaseModel, Closeable], provider)
-        config = cast(ProviderModelConfig, builtin.config)
-        model = (
-            provider.current_model_id()
-            if isinstance(provider, ModelCatalogProvider)
-            else config.model
-        )
-        return ProviderIdentity(
-            name=text(builtin.provider_name) or "unknown",
-            model=text(model),
-            reasoning_effort=text(config.reasoning_effort),
-        )
-    config = getattr(provider, "config", None)
-    current_model = getattr(provider, "current_model_id", None)
-    model = (
-        current_model() if callable(current_model) else getattr(config, "model", None)
-    )
+        return read_provider_identity(provider)
+
+    def text(value: str | None) -> str | None:
+        return value.strip() or None if value is not None else None
+
     return ProviderIdentity(
-        name=text(getattr(provider, "provider_name", None)) or "unknown",
-        model=text(model),
-        reasoning_effort=text(getattr(config, "reasoning_effort", None)),
+        name=text(provider.provider_name) or "unknown",
+        model=text(provider.current_model_id()),
+        reasoning_effort=text(provider.current_reasoning_effort()),
     )
-
-
-def close_provider(provider: object) -> None:
-    """Close built-ins directly and preserve optional plugin lifecycle hooks."""
-    if isinstance(provider, BaseProvider):
-        cast(BaseProvider[BaseModel, Closeable], provider).close()
-        return
-    close = getattr(provider, "close", None)
-    if callable(close):
-        close()
 
 
 def fork_provider(provider: Provider) -> Provider:
-    """Fork explicitly, warning when a custom provider offers no isolation.
+    """Fork explicitly, warning when a provider offers no isolation.
 
     Built-ins preserve injected transports without taking ownership of them.
-    Custom providers must implement fork_for_turn for independent request state.
-    For compatibility, missing hooks share the instance with a warning rather
-    than guessing a constructor and silently dropping injected dependencies.
+    Other providers must override fork_for_turn for independent request state.
+    For compatibility, a fork that returns the same instance shares it with a
+    warning rather than guessing a constructor and dropping injected
+    dependencies.
     """
-    custom_fork = getattr(provider, "fork_for_turn", None)
-    if callable(custom_fork):
-        forked = cast(Provider, custom_fork())
-        if forked is not provider:
-            return forked
-        reason = "fork_for_turn() returned the original instance"
-    else:
-        reason = "does not implement fork_for_turn()"
+    forked = provider.fork_for_turn()
+    if forked is not provider:
+        return forked
     logging.getLogger(__name__).warning(
-        "Provider %s %s; request state is shared. "
+        "Provider %s fork_for_turn() returned the original instance; "
+        "request state is shared. "
         "Implement fork_for_turn() to return an independent provider.",
         type(provider).__name__,
-        reason,
     )
     return provider
 
@@ -388,7 +506,7 @@ class CancellableProvider(Protocol):
 
 
 def complete_with_cancel(
-    provider: Provider,
+    provider: CompletionProvider,
     messages: list[Message],
     tools: list[dict[str, object]],
     *,
@@ -410,20 +528,13 @@ def complete_with_cancel(
             raise
     else:
         response = provider.complete(messages, tools)
-    # usage_log imports provider_identity; importing here avoids a module cycle.
-    from yoke.ai.providers.usage_log import record_provider_usage
+    # usage imports provider_identity; importing here avoids a module cycle.
+    from yoke.ai.providers.usage import record_provider_usage
 
     record_provider_usage(provider, response)
     if cancel_requested is not None and cancel_requested():
         raise ProviderCancelledError()
     return response
-
-
-def start_provider_turn(provider: Provider) -> None:
-    """Notify a provider that a new logical user turn is starting."""
-    start_turn = getattr(provider, "start_turn", None)
-    if callable(start_turn):
-        start_turn()
 
 
 def never_cancel() -> bool:

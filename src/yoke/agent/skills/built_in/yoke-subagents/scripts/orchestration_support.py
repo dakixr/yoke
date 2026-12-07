@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import argparse
+import re
 from collections.abc import Mapping
 from pathlib import Path
-import re
 from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from yoke.ai import Agent, CompositeObserver, ConsoleObserver, JsonlObserver, RunConfig
-from yoke.ai import build_builtin_provider
+from yoke.ai import (
+    Agent,
+    CompositeObserver,
+    ConsoleObserver,
+    JsonlObserver,
+    RunConfig,
+    build_builtin_provider,
+)
 from yoke.ai.utils import builtin_provider_status
 
 SLUG = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"

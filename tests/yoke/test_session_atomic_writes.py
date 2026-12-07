@@ -5,9 +5,7 @@ from pathlib import Path
 from threading import Barrier
 
 from yoke.session import SessionStore
-from yoke.session.admissions import AdmissionRecord
-from yoke.session.admissions import AdmissionSnapshot
-from yoke.session.admissions import AdmissionStore
+from yoke.session.admissions import AdmissionRecord, AdmissionSnapshot, AdmissionStore
 
 
 def test_concurrent_admission_saves_each_commit_a_whole_snapshot(

@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-# ruff: noqa: D100,D103,S101
+import json
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
-import json
 from pathlib import Path
 from typing import cast
 

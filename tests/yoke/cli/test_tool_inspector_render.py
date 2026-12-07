@@ -1,21 +1,21 @@
 """Regression tests for tool inspector rendering."""
 
-# ruff: noqa: S101
-
 from prompt_toolkit.formatted_text import HTML
 
-from yoke.cli.interactive.tool_inspector.app import ToolInspectorState
-from yoke.cli.interactive.tool_inspector.render import move_selection
-from yoke.cli.interactive.tool_inspector.render import render_view_html
-from yoke.cli.interactive.tool_inspector.render import sidebar_items
-from yoke.cli.interactive.tool_inspector.trace import ToolTraceEntry
-from yoke.cli.interactive.tool_inspector.trace import ToolTraceStore
+from yoke.cli.interactive.tool_inspector import (
+    ToolInspectorState,
+    ToolTraceEntry,
+    ToolTraceStore,
+    move_selection,
+    render_view_html,
+    sidebar_items,
+)
 
 
 def test_sparse_sidebar_keeps_divider_at_fixed_width(monkeypatch) -> None:
     """Empty sidebar rows must preserve the two-pane layout width."""
     monkeypatch.setattr(
-        "yoke.cli.interactive.tool_inspector.render.terminal_size",
+        "yoke.cli.interactive.two_pane.terminal_size",
         lambda: (120, 20),
     )
     entries = [

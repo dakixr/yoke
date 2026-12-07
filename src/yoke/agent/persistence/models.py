@@ -2,17 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import UTC
-from datetime import datetime
-from typing import Any
+from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import BaseModel
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from yoke._version import __version__
 from yoke.agent.state import AgentState
-
 
 AGENT_STATE_FORMAT = "yoke.agent_state"
 AGENT_STATE_SCHEMA_VERSION = 2
@@ -31,7 +27,7 @@ class AgentStateSnapshot(BaseModel):
     sdk_version: str = __version__
     created_at: str = Field(default_factory=utc_timestamp)
     updated_at: str = Field(default_factory=utc_timestamp)
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: dict[str, object] = Field(default_factory=dict)
     state: AgentState
 
 

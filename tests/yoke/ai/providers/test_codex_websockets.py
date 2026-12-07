@@ -1,43 +1,43 @@
-# ruff: noqa: D100,D103,S101
-
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from websockets.exceptions import ConnectionClosedError
+from websockets.protocol import State
 
 from yoke.agent.models import Message
 from yoke.ai.providers.base import ProviderError
-from yoke.ai.providers.codex.subscription import OAuthCredentials
-from yoke.ai.providers.codex.subscription import CODEX_CLI_ORIGINATOR
-from yoke.ai.providers.codex.websocket.provider import CodexProvider as CodexWebSockets
-from yoke.ai.providers.codex.websocket.config import (
-    CodexConfig as CodexWebSocketsConfig,
-)
-from yoke.ai.providers.codex.websocket.config import CodexWebSocketConnection
+from yoke.ai.providers.codex.events import CodexPreviousResponseNotFoundError
 from yoke.ai.providers.codex.events import (
     CodexResponseState as CodexWebSocketParseState,
 )
-from yoke.ai.providers.codex.websocket.config import CodexWebSocketTimeoutError
-from yoke.ai.providers.codex.events import CodexPreviousResponseNotFoundError
-from yoke.ai.providers.codex.websocket.config import RESPONSES_WEBSOCKETS_BETA
-from yoke.ai.providers.codex.websocket.config import RESPONSES_LITE_CLIENT_METADATA_KEY
-from yoke.ai.providers.codex.websocket.config import X_CODEX_TURN_STATE_HEADER
-from yoke.ai.providers.codex.websocket.config import base_url_for_domain
 from yoke.ai.providers.codex.events import (
     build_message as build_message_from_websocket_state,
 )
-from yoke.ai.providers.codex.events import reduce_event as handle_websocket_event
 from yoke.ai.providers.codex.events import (
     classify_error_event as map_websocket_error_event,
 )
-from yoke.ai.providers.codex.websocket.config import optional_float_env
-from yoke.ai.providers.codex.websocket.config import websocket_url_for_base
+from yoke.ai.providers.codex.events import reduce_event as handle_websocket_event
+from yoke.ai.providers.codex.subscription import CODEX_CLI_ORIGINATOR, OAuthCredentials
+from yoke.ai.providers.codex.websocket.config import (
+    RESPONSES_LITE_CLIENT_METADATA_KEY,
+    RESPONSES_WEBSOCKETS_BETA,
+    X_CODEX_TURN_STATE_HEADER,
+    CodexWebSocketConnection,
+    CodexWebSocketTimeoutError,
+    base_url_for_domain,
+    optional_float_env,
+    websocket_url_for_base,
+)
+from yoke.ai.providers.codex.websocket.config import (
+    CodexConfig as CodexWebSocketsConfig,
+)
+from yoke.ai.providers.codex.websocket.provider import CodexProvider as CodexWebSockets
 
 
 def _seed_response_chain(
@@ -476,7 +476,9 @@ def test_codex_websockets_complete_preserves_non_oauth_provider_error(
         account_id="acct_123",
     )
 
-    with pytest.raises(ProviderError, match="closed before response.completed"):
+    with pytest.raises(
+        ProviderError, match=re.escape("closed before response.completed")
+    ):
         provider.complete([Message.user("hello")], [])
 
 
@@ -638,7 +640,7 @@ def test_codex_websockets_reconnects_closed_cached_socket(
     factory_calls = 0
 
     class ClosedWebSocket:
-        closed = True
+        state = State.CLOSED
 
         def send(self, payload: str) -> None:
             raise AssertionError("closed cached socket should not be reused")
@@ -650,7 +652,7 @@ def test_codex_websockets_reconnects_closed_cached_socket(
             return None
 
     class FreshWebSocket:
-        closed = False
+        state = State.OPEN
 
         def __init__(self) -> None:
             self.events = iter(
@@ -923,7 +925,17 @@ def test_codex_websockets_sends_only_tool_output_after_reasoning_tool_call(
 def test_codex_websockets_fork_replays_encrypted_state_without_anchor(
     tmp_path: Path,
 ) -> None:
-    provider = CodexWebSockets(
+    class CustomCodex(CodexWebSockets):
+        def __init__(
+            self,
+            config: CodexWebSocketsConfig,
+            *,
+            websocket_factory: Callable[..., CodexWebSocketConnection] | None = None,
+            sleep: Callable[[float], None] | None = None,
+        ) -> None:
+            super().__init__(config, websocket_factory=websocket_factory, sleep=sleep)
+
+    provider = CustomCodex(
         CodexWebSocketsConfig(
             auth_path=tmp_path / "auth.json",
             accounts_dir=tmp_path / "accounts",
@@ -932,6 +944,7 @@ def test_codex_websockets_fork_replays_encrypted_state_without_anchor(
             base_url="ws://127.0.0.1:8765/v1",
         )
     )
+    provider.set_session_id("forked-session")
     reasoning_item = {
         "type": "reasoning",
         "id": "reasoning-1",
@@ -961,6 +974,9 @@ def test_codex_websockets_fork_replays_encrypted_state_without_anchor(
     )
 
     forked = provider.fork_for_turn()
+    assert isinstance(forked, CustomCodex)
+    assert forked is not provider
+    assert forked._prompt_cache_key == provider._prompt_cache_key
     forked._websocket_credentials = OAuthCredentials(
         access="api-key",
         refresh="api-key",

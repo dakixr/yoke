@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from typing import assert_never
 
 from yoke.http.errors import ApiError
 from yoke.http.models.prompt import (
@@ -11,8 +12,16 @@ from yoke.http.models.prompt import (
     PromptAttachment,
     PromptInput,
     QueueData,
-    QueueItem,
+    QueueDeliveryOperation,
     QueueHold,
+    QueueItem,
+    QueueMoveAfterOperation,
+    QueueMoveBeforeOperation,
+    QueueMoveToStartOperation,
+    QueueOperation,
+    QueuePausedOperation,
+    QueueRemoveOperation,
+    QueueUpdateOperation,
 )
 from yoke.session.admissions import AdmissionAttachment, AdmissionRecord
 from yoke.session.input_phase import PauseCause
@@ -115,7 +124,11 @@ def _item_index(items: list[PersistedPendingInput], input_id: str) -> int:
     raise ApiError(404, "queue_item_not_found", "Queue item was not found.")
 
 
-def apply_operation(items, admissions, operation) -> None:  # noqa: ANN001
+def apply_operation(
+    items: list[PersistedPendingInput],
+    admissions: dict[str, AdmissionRecord],
+    operation: QueueOperation,
+) -> None:
     index = _item_index(items, operation.id)
     item = items[index]
     admission = admissions.get(item.id)
@@ -123,52 +136,45 @@ def apply_operation(items, admissions, operation) -> None:  # noqa: ANN001
         raise ApiError(
             409, "queue_item_not_editable", "Queue item is no longer editable."
         )
-    if operation.op == "update":
-        item.prompt = operation.prompt.text
-        item.continuation = operation.prompt.continuation
-        admission.continuation = operation.prompt.continuation
-        item.skill = operation.prompt.skill
-        admission.skill = operation.prompt.skill
-        item.attachments = [
-            attachment.model_dump(exclude={"type"})
-            for attachment in operation.prompt.attachments
-        ]
-        admission.prompt = operation.prompt.text
-        admission.attachments = [
-            AdmissionAttachment(
-                uri=attachment.uri,
-                name=attachment.name,
-                mime=attachment.mime,
-                image_projection=attachment.image_projection,
+    match operation:
+        case QueueUpdateOperation(prompt=prompt):
+            item.prompt = prompt.text
+            item.continuation = prompt.continuation
+            item.skill = prompt.skill
+            item.attachments = [
+                attachment.model_dump(exclude={"type"})
+                for attachment in prompt.attachments
+            ]
+            admission.prompt = prompt.text
+            admission.continuation = prompt.continuation
+            admission.skill = prompt.skill
+            admission.attachments = [
+                AdmissionAttachment(
+                    uri=attachment.uri,
+                    name=attachment.name,
+                    mime=attachment.mime,
+                    image_projection=attachment.image_projection,
+                )
+                for attachment in prompt.attachments
+            ]
+            admission.fingerprint = fingerprint(
+                admission.session_id, prompt, admission.delivery
             )
-            for attachment in operation.prompt.attachments
-        ]
-        admission.fingerprint = fingerprint(
-            admission.session_id, operation.prompt, admission.delivery
-        )
-        return
-    if operation.op == "setDelivery":
-        item.kind = "steering" if operation.delivery == "steer" else "queued"
-        admission.delivery = operation.delivery
-        admission.fingerprint = fingerprint(
-            admission.session_id, prompt_from_admission(admission), admission.delivery
-        )
-        return
-    if operation.op == "setPaused":
-        item.paused = operation.paused
-        return
-    if operation.op == "remove":
-        items.pop(index)
-        return
-    if operation.op == "moveToStart":
-        move_queue_item(items, index, 0)
-        return
-    if operation.op == "moveBefore":
-        target = _item_index(items, operation.before_id)
-        move_queue_item(items, index, target)
-        return
-    if operation.op == "moveAfter":
-        target = _item_index(items, operation.after_id)
-        move_queue_item(items, index, target, after=True)
-        return
-    raise ApiError(400, "invalid_queue_operation", "Unsupported queue operation.")
+        case QueueDeliveryOperation(delivery=delivery):
+            item.kind = "steering" if delivery == "steer" else "queued"
+            admission.delivery = delivery
+            admission.fingerprint = fingerprint(
+                admission.session_id, prompt_from_admission(admission), delivery
+            )
+        case QueuePausedOperation(paused=paused):
+            item.paused = paused
+        case QueueRemoveOperation():
+            items.pop(index)
+        case QueueMoveToStartOperation():
+            move_queue_item(items, index, 0)
+        case QueueMoveBeforeOperation(before_id=before_id):
+            move_queue_item(items, index, _item_index(items, before_id))
+        case QueueMoveAfterOperation(after_id=after_id):
+            move_queue_item(items, index, _item_index(items, after_id), after=True)
+        case _ as unreachable:
+            assert_never(unreachable)

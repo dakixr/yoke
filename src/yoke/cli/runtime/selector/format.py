@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from html import escape
 
 from yoke.cli.list_cursor import ListCursor
 
@@ -69,11 +70,10 @@ def truncate_selector_line(
 
 def format_selector_table_header(columns: SelectorTableColumns) -> str:
     """Format a selector table header row."""
-    parts = [
+    return "  ".join(
         fit_selector_cell(header, width)
         for header, width in zip(columns.headers, columns.widths, strict=False)
-    ]
-    return "  ".join(parts)
+    )
 
 
 def format_selector_table_separator(columns: SelectorTableColumns) -> str:
@@ -89,9 +89,7 @@ def generic_selector_footer(
     footer: str,
 ) -> str:
     """Format the selector footer with the current visible range."""
-    visible_start = scroll_offset + 1
-    visible_end = scroll_offset + visible_count
-    return f"Showing {visible_start}-{visible_end} of {item_count}. {footer}"
+    return f"Showing {scroll_offset + 1}-{scroll_offset + visible_count} of {item_count}. {footer}"
 
 
 def normalize_selector_scroll_offset(
@@ -105,3 +103,13 @@ def normalize_selector_scroll_offset(
     cursor = ListCursor(selected_index, scroll_offset)
     cursor.viewport(item_count, body_rows)
     return cursor.scroll
+
+
+def render_selector_html(view: GenericSelectorView) -> str:
+    """Render a selector view to prompt-toolkit HTML with the selected line reversed."""
+    return "\n".join(
+        f"<reverse>{escape(line)}</reverse>"
+        if index == view.selected_line_index
+        else escape(line)
+        for index, line in enumerate(view.lines)
+    )

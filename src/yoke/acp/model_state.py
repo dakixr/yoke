@@ -1,58 +1,66 @@
-"""Advertise every model's reasoning efforts through ACP session model state.
-
-ACP config options describe only the session's current model, so a client that
-lists models from them can show an effort selector for that model alone. The
-unstable ``models`` field carries one entry per model; T3 Code reads each
-entry's ``_meta`` for its effort choices. agent-client-protocol 0.12 does not
-model that field, so these response types add it.
-"""
+"""Advertise every model's reasoning efforts through ACP session model state."""
 
 from __future__ import annotations
 
-from typing import Any
-
 from acp import schema as s
+from pydantic import BaseModel, ConfigDict, Field
 
-from yoke.acp.state import AcpSession
+from yoke.acp.state import AcpSession, ModelCatalog
+
+
+class AvailableModel(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    model_id: str = Field(serialization_alias="modelId")
+    name: str
+    field_meta: dict[str, object] = Field(serialization_alias="_meta")
+
+
+class ModelState(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    current_model_id: str = Field(serialization_alias="currentModelId")
+    available_models: list[AvailableModel] = Field(
+        serialization_alias="availableModels"
+    )
 
 
 class NewSessionResponse(s.NewSessionResponse):
-    models: dict[str, Any] | None = None
+    models: ModelState | None = None
 
 
 class LoadSessionResponse(s.LoadSessionResponse):
-    models: dict[str, Any] | None = None
+    models: ModelState | None = None
 
 
 class ResumeSessionResponse(s.ResumeSessionResponse):
-    models: dict[str, Any] | None = None
+    models: ModelState | None = None
 
 
 class ForkSessionResponse(s.ForkSessionResponse):
-    models: dict[str, Any] | None = None
+    models: ModelState | None = None
 
 
-def model_state(
-    catalog: dict[str, dict[str, Any]], selection: AcpSession
-) -> dict[str, Any]:
+def _model_meta(efforts: list[str], current: str | None) -> dict[str, object]:
+    if not efforts:
+        return {"supportsReasoningEffort": False}
+    return {
+        "reasoningEfforts": [{"value": e, "label": e} for e in efforts],
+        "reasoningEffort": current,
+    }
+
+
+def model_state(catalog: ModelCatalog, selection: AcpSession) -> ModelState:
     """Return ACP session model state with per-model reasoning metadata."""
-    available = []
-    for model in catalog.values():
-        efforts = model["reasoningEfforts"]
-        current = (
-            selection.effort
-            if model["id"] == selection.model
-            else model["defaultReasoningEffort"]
+    available = [
+        AvailableModel(
+            model_id=model["id"],
+            name=model["name"],
+            field_meta=_model_meta(
+                model["reasoningEfforts"],
+                selection.effort
+                if model["id"] == selection.model
+                else model["defaultReasoningEffort"],
+            ),
         )
-        meta: dict[str, Any] = (
-            {
-                "reasoningEfforts": [
-                    {"value": effort, "label": effort} for effort in efforts
-                ],
-                "reasoningEffort": current,
-            }
-            if efforts
-            else {"supportsReasoningEffort": False}
-        )
-        available.append({"modelId": model["id"], "name": model["name"], "_meta": meta})
-    return {"currentModelId": selection.model, "availableModels": available}
+        for model in catalog.values()
+    ]
+    return ModelState(current_model_id=selection.model, available_models=available)

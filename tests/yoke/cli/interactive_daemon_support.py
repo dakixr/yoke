@@ -25,6 +25,7 @@ from yoke.cli.interactive.prompt.app import run_prompt_toolkit_cli
 from yoke.http.app import HttpAppSettings, create_app
 from yoke.http.models.catalog import ModelCapabilities, ModelInfo, ModelListResponse
 from yoke.http.models.common import LocationInfo
+from yoke.http.models.session import SessionResponse, WaitResponse
 
 from .daemon_support import serve_app
 from .support import CaptureStream
@@ -67,7 +68,9 @@ class InteractiveDaemon:
             reasoning_effort=None,
             context_window_tokens=100_000,
         )
-        data = self.connection.session_request("GET")["data"]
+        data = SessionResponse.model_validate(
+            self.connection.session_request("GET")
+        ).data
         self.backend = DaemonSessionBackend(self.connection, data)
         self.stdout = CaptureStream()
         self.stderr = CaptureStream()
@@ -95,10 +98,10 @@ class InteractiveDaemon:
             ) from exc
 
     def idle(self) -> None:
-        status = self.connection.session_request(
-            "POST", "/wait", params={"timeoutMs": 5000}
-        )["data"]
-        assert status["state"] == "idle", status
+        status = WaitResponse.model_validate(
+            self.connection.session_request("POST", "/wait", params={"timeoutMs": 5000})
+        ).data
+        assert status.state == "idle", status
 
     def run(
         self,

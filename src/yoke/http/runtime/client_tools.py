@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from weakref import WeakSet
+
 from yoke.agent.loop.agent import RuntimeAgent
 from yoke.agent.models import Message
 from yoke.agent.tools import LocalTool
@@ -14,6 +16,9 @@ from yoke.agent.tools.context import (
 )
 from yoke.agent.tools.mcp import LazyMcpManager, register_mcp_tools
 
+# Wrapped factories, so a session's factory is never wrapped twice.
+_CLIENT_FACTORIES: WeakSet[RegisterTools] = WeakSet()
+
 
 def install_client_tools(agent: RuntimeAgent) -> None:
     agent.configure_session_tools(
@@ -24,7 +29,7 @@ def install_client_tools(agent: RuntimeAgent) -> None:
 def client_tool_factory(
     original: RegisterTools | None, initial_tools: tuple[LocalTool, ...]
 ) -> RegisterTools:
-    if original is not None and getattr(original, "_yoke_client_factory", False):
+    if original is not None and original in _CLIENT_FACTORIES:
         return original
 
     def register(context: ToolRegistrationContext) -> ToolRegistrationResult:
@@ -70,5 +75,5 @@ def client_tool_factory(
             )
         return ToolRegistrationResult(tools=tools, system_messages=instructions)
 
-    setattr(register, "_yoke_client_factory", True)
+    _CLIENT_FACTORIES.add(register)
     return register

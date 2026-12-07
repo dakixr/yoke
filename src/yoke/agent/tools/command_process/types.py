@@ -36,18 +36,6 @@ def decode_command_output_chunk(raw: bytes) -> str:
 
 
 @dataclass(slots=True, frozen=True)
-class CommandProcessResult:
-    """Output observed during one exec or stdin interaction."""
-
-    session_id: int | None
-    exit_code: int | None
-    output: str
-    wall_time_seconds: float
-    original_output_bytes: int
-    timed_out: bool = False
-
-
-@dataclass(slots=True, frozen=True)
 class CommandProcessSnapshot:
     """Stable, non-consuming view of one managed command process."""
 
@@ -88,17 +76,3 @@ class CommandProcessOutputPage:
 def command_completion_event_id(event: CommandProcessSnapshot) -> str:
     """Return the stable identity of one retained completion event."""
     return f"{event.session_id}:{event.started_at.isoformat()}"
-
-
-def clamp_exec_yield_time(yield_time_ms: int) -> int:
-    """Clamp an initial execution wait to supported bounds."""
-    return max(MIN_YIELD_TIME_MS, min(yield_time_ms, MAX_EXEC_YIELD_TIME_MS))
-
-
-def clamp_write_yield_time(yield_time_ms: int | None, *, has_input: bool) -> int:
-    """Resolve polling and interactive write wait bounds."""
-    if yield_time_ms is None:
-        return MIN_YIELD_TIME_MS if has_input else DEFAULT_POLL_YIELD_TIME_MS
-    minimum = MIN_YIELD_TIME_MS if has_input else DEFAULT_POLL_YIELD_TIME_MS
-    maximum = MAX_INPUT_YIELD_TIME_MS if has_input else MAX_POLL_YIELD_TIME_MS
-    return max(minimum, min(yield_time_ms, maximum))

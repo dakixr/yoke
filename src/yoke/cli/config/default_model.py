@@ -5,11 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from yoke.cli.tools.policy import PiConfig
-from yoke.cli.tools.policy import default_yoke_config
-from yoke.cli.tools.policy import load_global_config
-from yoke.cli.tools.policy import load_workspace_config
-from yoke.cli.tools.policy import merge_configs
+from yoke.cli.tools.policy import (
+    PiConfig,
+    default_yoke_config,
+    load_global_config,
+    load_workspace_config,
+    merge_configs,
+)
 
 
 @dataclass(slots=True, frozen=True)

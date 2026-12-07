@@ -10,27 +10,30 @@ from threading import Lock
 from typing import TYPE_CHECKING
 
 from yoke.agent.loop.agent import RuntimeAgent
-from yoke.http.runtime.agent_runs import SessionAgentRuns
+from yoke.agent.models import ConversationEntry
 from yoke.agent.provider_selection import capture_provider_session_state
-from yoke.http.services.privacy import SessionPrivacy
+from yoke.agent.skills.models import ActiveSkill
+from yoke.agent.tools.command_process import CommandProcessManager
+from yoke.agent.tools.context import ToolSessionContext
+from yoke.ai.providers.base import Provider
+from yoke.ai.providers.plugin_adapter import provider_backend
 from yoke.environment import (
     ExecutionEnvironment,
     current_environment,
     execution_environment,
     project_environment,
 )
-from yoke.agent.models import ConversationEntry
-from yoke.agent.tools.command_process import CommandProcessManager
-from yoke.agent.tools.context import ToolSessionContext
-from yoke.http.runtime.client_tools import install_client_tools
+from yoke.http.runtime.agent_runs import SessionAgentRuns
 from yoke.http.runtime.cleanup import AgentCleanup as _AgentCleanup
-from yoke.http.runtime.cleanup import RetiredProvider
+from yoke.http.runtime.cleanup import CleanupTarget, RetiredProvider
+from yoke.http.runtime.client_tools import install_client_tools
 from yoke.http.runtime.owned_cleanup import retire_owned_resource
 from yoke.http.runtime.processes import ResourceProcesses
 from yoke.http.runtime.resource_configuration import (
     ResourceConfiguration,
 )
 from yoke.http.services.client_session import ClientSession
+from yoke.http.services.privacy import SessionPrivacy
 from yoke.mcp.config import McpSessionPolicy
 from yoke.session import SessionRecord, SessionStore
 from yoke.session.workspace import promote_session_turn as promote_runtime_fork
@@ -70,7 +73,7 @@ class SessionRuntimeResources:
         self._primary_agent: RuntimeAgent | None = None
         self.configuration = ResourceConfiguration()
         self._turn_agents: dict[int, RuntimeAgent] = {}
-        self._providers: dict[int, object] = {}
+        self._providers: dict[int, Provider] = {}
         self._claimed_providers: set[int] = set()
         self._cleanups: dict[int, _AgentCleanup] = {}
         self._close_completion: Future[None] | None = None
@@ -99,8 +102,7 @@ class SessionRuntimeResources:
         environment = self.environment(record)
         self.privacy.register(environment.values)
         with execution_environment(environment), self.privacy.scope():
-            agent = self.agent_factory(record)
-        return agent
+            return self.agent_factory(record)
 
     def primary_locked(self) -> RuntimeAgent | None:
         """Return the primary agent while the caller holds ``lock``."""
@@ -133,7 +135,7 @@ class SessionRuntimeResources:
                     )
                 self._primary_agent = candidate
                 self._primary_root = record.root
-                self._providers[id(candidate.provider)] = candidate.provider
+                self._remember_provider_locked(candidate.provider)
                 self.configuration.bind(candidate)
                 candidate.refresh_tools(force=True)
                 self.processes.attach(candidate.command_process_manager)
@@ -169,15 +171,18 @@ class SessionRuntimeResources:
                 for item in agent.command_process_manager.snapshots()
             )
 
-    def register_provider(self, provider: object) -> None:
+    def register_provider(self, provider: Provider) -> None:
         """Own a replacement provider even if later metadata persistence fails."""
         with self.lock:
-            self._providers[id(provider)] = provider
+            self._remember_provider_locked(provider)
 
-    def retire_provider(self, provider: object) -> None:
+    def _remember_provider_locked(self, provider: Provider) -> None:
+        self._providers[id(provider_backend(provider))] = provider
+
+    def retire_provider(self, provider: Provider) -> None:
         """Close replaced providers only after their remaining agents retire."""
         with self.lock:
-            self._providers[id(provider)] = provider
+            self._remember_provider_locked(provider)
             self._submit_cleanup_locked(RetiredProvider(provider))
 
     def prepare_turn(
@@ -189,114 +194,111 @@ class SessionRuntimeResources:
         client: ClientSession | None = None,
     ) -> RuntimeAgent:
         """Create an isolated turn fork with the established runtime projection."""
-        if client is not None:
+        if client is None:
+            self.ensure_primary(record, load_state=False)
             with self.lock:
-                if self._closing:
+                primary = self._primary_agent
+                if primary is None or self._closing:
                     raise RuntimeError("HTTP runtime resources are closing.")
-                primary = self._client_primaries.get(id(client))
-                if primary is not None and record.model_id is not None:
-                    state = capture_provider_session_state(primary)
-                    if (
-                        state.provider_name,
-                        state.model_id,
-                        state.reasoning_effort,
-                    ) != (
-                        record.provider_name,
-                        record.model_id,
-                        record.reasoning_effort,
-                    ):
-                        self._client_primaries.pop(id(client))
-                        self._submit_cleanup_locked(primary)
-                        primary = None
-                if primary is None:
-                    with execution_environment(client.environment):
-                        candidate = self.build_agent(record)
-                    if not isinstance(candidate, RuntimeAgent):
-                        raise TypeError(
-                            "HTTP session factories must return a RuntimeAgent."
-                        )
-                    primary = candidate
-                    self._client_primaries[id(client)] = primary
-                    self._providers[id(primary.provider)] = primary.provider
-                    try:
-                        session = ToolSessionContext(
-                            client_session=client,
-                            environment=dict(client.environment.values),
-                            cwd=client.environment.cwd,
-                            mcp_policy=self.configuration.policy_snapshot(),
-                        )
-                        assert session.mcp_policy is not None
-                        session.mcp_policy.injected_servers = tuple(
-                            server.config(client.root)
-                            for server in client.config.mcp_servers
-                        )
-                        primary.tool_session_context = session
-                        install_client_tools(primary)
-                        primary.refresh_tools(force=True)
-                        processes = ResourceProcesses(
-                            self.store, self.session_id, self.on_process_change
-                        )
-                        processes.attach(primary.command_process_manager)
-                        self._client_processes[id(primary)] = processes
-                    except BaseException:
-                        self._submit_cleanup_locked(primary)
-                        raise
-                primary.tool_session_context.mcp_policy = (
-                    self.configuration.policy_snapshot()
-                )
-                assert primary.tool_session_context.mcp_policy is not None
-                primary.tool_session_context.mcp_policy.injected_servers = tuple(
-                    server.config(client.root) for server in client.config.mcp_servers
-                )
-                primary.active_skills = [
-                    skill.model_copy(deep=True) for skill in record.active_skills
-                ]
-                primary.refresh_tools(force=True)
-                if self.configuration.enabled_tools is not None:
-                    primary.set_session_enabled_tools(self.configuration.enabled_tools)
-                with execution_environment(client.environment):
-                    turn_agent = primary.fork(
-                        isolate_provider=True, include_state=False
-                    )
-                self._turn_agents[id(turn_agent)] = turn_agent
-                self._providers[id(turn_agent.provider)] = turn_agent.provider
-                try:
-                    turn_agent.load_owned_conversation(
-                        active_entries
-                        if active_entries is not None
-                        else load_active_entries(),
-                        available_skills=primary.available_skills,
-                        active_skills=record.active_skills,
-                    )
-                    return turn_agent
-                except BaseException:
-                    self._submit_cleanup_locked(turn_agent)
-                    raise
-
-        self.ensure_primary(record, load_state=False)
-        with self.lock:
-            primary = self._primary_agent
-            if primary is None or self._closing:
-                raise RuntimeError("HTTP runtime resources are closing.")
-            turn_agent = primary.fork(isolate_provider=True, include_state=False)
-            self._turn_agents[id(turn_agent)] = turn_agent
-            self._providers[id(turn_agent.provider)] = turn_agent.provider
-            try:
-                if active_entries is None:
-                    active_entries = load_active_entries()
-                turn_agent.load_owned_conversation(
-                    active_entries,
-                    available_skills=primary.available_skills,
+                return self._fork_turn_locked(
+                    primary,
+                    active_entries=active_entries,
+                    load_active_entries=load_active_entries,
                     active_skills=primary.active_skills,
                 )
-            except Exception:
-                self._submit_cleanup_locked(turn_agent)
-                raise
-            return turn_agent
+        with self.lock:
+            if self._closing:
+                raise RuntimeError("HTTP runtime resources are closing.")
+            primary = self._ensure_client_primary_locked(record, client)
+            with execution_environment(client.environment):
+                return self._fork_turn_locked(
+                    primary,
+                    active_entries=active_entries,
+                    load_active_entries=load_active_entries,
+                    active_skills=record.active_skills,
+                )
 
-    def promote(self, turn_agent: object | None) -> None:
+    def _ensure_client_primary_locked(
+        self, record: SessionRecord, client: ClientSession
+    ) -> RuntimeAgent:
+        primary = self._client_primaries.get(id(client))
+        if primary is not None and record.model_id is not None:
+            state = capture_provider_session_state(primary.provider)
+            expected = (record.provider_name, record.model_id, record.reasoning_effort)
+            if (
+                state.provider_name,
+                state.model_id,
+                state.reasoning_effort,
+            ) != expected:
+                self._client_primaries.pop(id(client))
+                self._submit_cleanup_locked(primary)
+                primary = None
+        if primary is None:
+            with execution_environment(client.environment):
+                candidate = self.build_agent(record)
+            if not isinstance(candidate, RuntimeAgent):
+                raise TypeError("HTTP session factories must return a RuntimeAgent.")
+            primary = candidate
+            self._client_primaries[id(client)] = primary
+            self._remember_provider_locked(primary.provider)
+            try:
+                primary.tool_session_context = ToolSessionContext(
+                    client_session=client,
+                    environment=dict(client.environment.values),
+                    cwd=client.environment.cwd,
+                    mcp_policy=self._client_mcp_policy(client),
+                )
+                install_client_tools(primary)
+                primary.refresh_tools(force=True)
+                processes = ResourceProcesses(
+                    self.store, self.session_id, self.on_process_change
+                )
+                processes.attach(primary.command_process_manager)
+                self._client_processes[id(primary)] = processes
+            except BaseException:
+                self._submit_cleanup_locked(primary)
+                raise
+        primary.tool_session_context.mcp_policy = self._client_mcp_policy(client)
+        primary.active_skills = [
+            skill.model_copy(deep=True) for skill in record.active_skills
+        ]
+        primary.refresh_tools(force=True)
+        if self.configuration.enabled_tools is not None:
+            primary.set_session_enabled_tools(self.configuration.enabled_tools)
+        return primary
+
+    def _client_mcp_policy(self, client: ClientSession) -> McpSessionPolicy:
+        policy = self.configuration.policy_snapshot()
+        policy.injected_servers = tuple(
+            server.config(client.root) for server in client.config.mcp_servers
+        )
+        return policy
+
+    def _fork_turn_locked(
+        self,
+        primary: RuntimeAgent,
+        *,
+        active_entries: list[ConversationEntry] | None,
+        load_active_entries: Callable[[], list[ConversationEntry]],
+        active_skills: list[ActiveSkill],
+    ) -> RuntimeAgent:
+        turn_agent = primary.fork(isolate_provider=True, include_state=False)
+        self._turn_agents[id(turn_agent)] = turn_agent
+        self._remember_provider_locked(turn_agent.provider)
+        try:
+            turn_agent.load_owned_conversation(
+                active_entries if active_entries is not None else load_active_entries(),
+                available_skills=primary.available_skills,
+                active_skills=active_skills,
+            )
+            return turn_agent
+        except BaseException:
+            self._submit_cleanup_locked(turn_agent)
+            raise
+
+    def promote(self, turn_agent: RuntimeAgent | None) -> None:
         """Promote a completed fork while retaining the primary identity."""
-        if not isinstance(turn_agent, RuntimeAgent):
+        if turn_agent is None:
             return
         with self.lock:
             client = turn_agent.tool_session_context.client_session
@@ -388,13 +390,13 @@ class SessionRuntimeResources:
                 disabled=disabled,
             )
 
-    async def reap(self, turn_agent: object | None) -> None:
+    async def reap(self, turn_agent: RuntimeAgent | None) -> None:
         """Join the single daemon cleanup for one completed turn agent."""
         completion = self.retire(turn_agent)
         if completion is not None:
             await asyncio.shield(asyncio.wrap_future(completion))
 
-    def retire(self, turn_agent: object | None) -> Future[None] | None:
+    def retire(self, turn_agent: RuntimeAgent | None) -> Future[None] | None:
         """Transfer a completed turn agent to the daemon cleanup."""
         if turn_agent is None:
             return None
@@ -423,7 +425,7 @@ class SessionRuntimeResources:
         if unsubscribe is not None:
             try:
                 unsubscribe()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 LOGGER.exception("Failed to unsubscribe an HTTP process listener.")
         if first:
             with self.lock:
@@ -434,7 +436,7 @@ class SessionRuntimeResources:
                 self._maybe_finish_close_locked()
         await asyncio.shield(asyncio.wrap_future(completion))
 
-    def _submit_cleanup_locked(self, agent: object) -> _AgentCleanup:
+    def _submit_cleanup_locked(self, agent: CleanupTarget) -> _AgentCleanup:
         cleanup = self._cleanups.get(id(agent))
         if cleanup is not None:
             return cleanup
@@ -443,8 +445,8 @@ class SessionRuntimeResources:
         cleanup.completion = retire_owned_resource(cleanup.attempt)
         return cleanup
 
-    def remove_terminal_agent(self, agent: object) -> object | None:
-        provider = getattr(agent, "provider", None)
+    def remove_terminal_agent(self, agent: CleanupTarget) -> Provider | None:
+        provider = agent.provider
         with self.lock:
             if self._primary_agent is agent:
                 self._primary_agent = None
@@ -456,27 +458,34 @@ class SessionRuntimeResources:
                 processes.close()
             if self._turn_agents.get(id(agent)) is agent:
                 self._turn_agents.pop(id(agent))
-            if provider is None or self._provider_is_referenced_locked(provider):
+            backend = provider_backend(provider)
+            if self._provider_is_referenced_locked(backend):
                 return None
-            provider_id = id(provider)
+            provider_id = id(backend)
             if provider_id in self._claimed_providers:
                 return None
             self._claimed_providers.add(provider_id)
             return self._providers.get(provider_id)
 
-    def _provider_is_referenced_locked(self, provider: object) -> bool:
-        agents: list[object] = [
+    def _provider_is_referenced_locked(self, backend: object) -> bool:
+        agents: list[CleanupTarget] = [
             *self._turn_agents.values(),
             *self._client_primaries.values(),
+            *(
+                cleanup.agent
+                for cleanup in self._cleanups.values()
+                if not cleanup.agent_terminal
+            ),
         ]
         if self._primary_agent is not None:
             agents.append(self._primary_agent)
-        return any(getattr(agent, "provider", None) is provider for agent in agents)
+        return any(provider_backend(agent.provider) is backend for agent in agents)
 
-    def remove_terminal_provider(self, provider: object) -> None:
+    def remove_terminal_provider(self, provider: Provider) -> None:
         with self.lock:
-            self._providers.pop(id(provider), None)
-            self._claimed_providers.discard(id(provider))
+            provider_id = id(provider_backend(provider))
+            self._providers.pop(provider_id, None)
+            self._claimed_providers.discard(provider_id)
 
     def finish_cleanup(self, cleanup: _AgentCleanup) -> None:
         with self.lock:

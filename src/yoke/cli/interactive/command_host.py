@@ -7,11 +7,10 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from yoke.agent.models import Message
+from yoke.cli.backend.daemon import DaemonActiveSession, DaemonSessionBackend
 from yoke.cli.image_input import ImageAttachment
 from yoke.cli.interactive.common import PendingPrompt
 from yoke.cli.render.base import Console
-from yoke.cli.backend.daemon import DaemonActiveSession
-from yoke.cli.backend.daemon import DaemonSessionBackend
 
 
 class CommandHost(Protocol):

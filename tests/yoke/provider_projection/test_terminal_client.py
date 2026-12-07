@@ -9,7 +9,8 @@ import pytest
 
 from tests.yoke.cli.daemon_support import serve_app
 from tests.yoke.cli.support import CaptureStream
-from yoke.cli.backend.connection import SessionConnection
+from yoke._json import is_json_dict
+from yoke.cli.backend.connection import QueryParams, SessionConnection
 from yoke.cli.backend.headless import run_headless_prompt
 from yoke.http.app import HttpAppSettings, create_app
 
@@ -64,20 +65,29 @@ class Terminal:
             == 0
         ), stderr.getvalue()
 
+    def data(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: QueryParams | None = None,
+        json: object = None,
+    ) -> dict[str, object]:
+        payload = self.connection.session_request(
+            method, path, params=params, json=json
+        )["data"]
+        assert is_json_dict(payload)
+        return payload
+
     def compact(self) -> None:
         self.connection.session_request("POST", "/compact", json={"reason": "manual"})
-        assert (
-            self.connection.session_request(
-                "POST", "/wait", params={"timeoutMs": 5000}
-            )["data"]["state"]
-            == "idle"
-        )
+        assert self.data("POST", "/wait", params={"timeoutMs": 5000})["state"] == "idle"
 
     def activate(self) -> None:
         self.connection.session_request("POST", "/skill/oracle/activate", json={})
 
     def navigate(self, target: str, *, summarize: bool = False) -> None:
-        tree = self.connection.session_request("GET", "/tree")["data"]
+        tree = self.data("GET", "/tree")
         self.connection.session_request(
             "POST",
             "/tree/navigate",
@@ -89,17 +99,12 @@ class Terminal:
         )
 
     def fork(self) -> None:
-        info = self.connection.session_request("POST", "/fork", json={})["data"]
-        self.session_id = info["id"]
-        self.connection.session_id = info["id"]
+        session_id = str(self.data("POST", "/fork", json={})["id"])
+        self.session_id = session_id
+        self.connection.session_id = session_id
 
     def title(self) -> None:
-        assert (
-            self.connection.session_request("POST", "/title/regenerate")["data"][
-                "title"
-            ]
-            == "Oracle title"
-        )
+        assert self.data("POST", "/title/regenerate")["title"] == "Oracle title"
 
     def close(self) -> None:
         self.stack.close()

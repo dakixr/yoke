@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-import time
 import sqlite3
+import time
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
+
+if TYPE_CHECKING:
+    from yoke.session import SessionStore
 
 db_app = typer.Typer(
     add_completion=False,
@@ -16,7 +19,7 @@ db_app = typer.Typer(
 )
 
 
-def _store(*, migrate: bool = False):  # noqa: ANN202
+def _store(*, migrate: bool = False) -> SessionStore:
     from yoke.session import SessionStore
     from yoke.storage.database import DatabaseError
 

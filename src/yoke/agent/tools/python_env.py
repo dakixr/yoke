@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import os
 import hashlib
+import os
 import shlex
 import stat
 import sys
 import tempfile
-from pathlib import Path
 from collections.abc import Mapping
-
+from pathlib import Path
 
 PYTHON_BIN_DIR_ENV = "YOKE_PYTHON_BIN_DIR"
 PYTHON_EXECUTABLE_ENV = "YOKE_PYTHON_EXECUTABLE"

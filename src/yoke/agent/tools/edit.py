@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from typing import override
 
 from pydantic import AliasChoices, BaseModel, Field, model_validator
 
@@ -127,8 +128,8 @@ class EditTool(WorkspaceTool):
         """Return edits, normalizing single old/new text into a list."""
         if self.edits:
             return self.edits
-        assert self.old_text is not None  # noqa: S101
-        assert self.new_text is not None  # noqa: S101
+        assert self.old_text is not None
+        assert self.new_text is not None
         return [
             ReplaceEdit(
                 old_text=self.old_text,
@@ -239,6 +240,7 @@ class EditTool(WorkspaceTool):
             edits_applied += len(resolution)
         return updated, edits_applied
 
+    @override
     def execute(self) -> dict[str, object]:
         """Apply the edit operation and return the result dict."""
         try:
@@ -264,7 +266,7 @@ class EditTool(WorkspaceTool):
                 )
 
             if not self.edits and self.old_text is None:
-                assert self.new_text is not None  # noqa: S101
+                assert self.new_text is not None
                 return self._replace_entire_file(self.new_text)
 
             path = self._resolve_path(self.path)
@@ -280,7 +282,7 @@ class EditTool(WorkspaceTool):
                 edits_applied=edits_applied,
                 bytes_written=len(updated_content.encode("utf-8")),
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - tool failures are returned to the model as error results
             return self._error(str(exc), path=self.path)
 
     def _replace_entire_file(self, content: str) -> dict[str, object]:

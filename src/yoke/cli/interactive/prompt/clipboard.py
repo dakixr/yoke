@@ -6,9 +6,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Thread
 
-from yoke.cli.image_input import ImageAttachment
-from yoke.cli.image_input import paste_image_from_clipboard
-from yoke.cli.image_input import paste_text_from_clipboard
+from yoke.cli.image_input import (
+    ImageAttachment,
+    paste_image_from_clipboard,
+    paste_text_from_clipboard,
+)
 
 
 @dataclass(slots=True, frozen=True)
@@ -36,7 +38,7 @@ def start_clipboard_paste(
                 result = ClipboardPasteResult(
                     text=prompt_toolkit_text or paste_text_from_clipboard()
                 )
-        except Exception as exc:  # Clipboard backends raise platform-specific errors.
+        except Exception as exc:  # noqa: BLE001 - clipboard backends raise platform-specific errors; the error is reported as the paste result
             result = ClipboardPasteResult(error=exc)
         on_result(result)
 

@@ -29,16 +29,18 @@ def test_b1_stranded_queue_is_held_and_does_not_count_as_work(tmp_path, boundary
         if boundary == "restart":
             pending.hold_stranded()
         elif boundary == "selection":
-            from yoke.http.runtime.turns import SessionOperation
             from yoke.http.runtime.phase import OperationActive
+            from yoke.http.runtime.turns import SessionOperation
 
             operation = SessionOperation(
                 id="selection", kind="selection", started_at="now"
             )
             runtime.activity.enter(OperationActive(operation), cause="test")
-            with pytest.raises(RuntimeError):
-                with runtime.activity.operating(operation):
-                    raise RuntimeError("selection failed")
+            with (
+                pytest.raises(RuntimeError),
+                runtime.activity.operating(operation),
+            ):
+                raise RuntimeError("selection failed")
         else:
             execution = _execution()
             runtime.activity.active = execution
@@ -87,15 +89,17 @@ def test_input_transition_rolls_back_phase_queue_revision_and_event_together(
     try:
         record = pending.get_input("owned", "input")
         assert record.promoted_seq is not None
-        with pytest.raises(OSError, match="transition journal failed"):
-            with prompt_queue_transaction(runtime.store.directory, "owned") as tx:
-                pending.lifecycle.apply(
-                    tx,
-                    "owned",
-                    record,
-                    InputEvent.START,
-                    Running(record.promoted_seq, 0, 7),
-                )
+        with (
+            pytest.raises(OSError, match="transition journal failed"),
+            prompt_queue_transaction(runtime.store.directory, "owned") as tx,
+        ):
+            pending.lifecycle.apply(
+                tx,
+                "owned",
+                record,
+                InputEvent.START,
+                Running(record.promoted_seq, 0, 7),
+            )
         assert pending.control.snapshot("owned", live=False) == before
         assert pending.events.journal.latest_sequence("owned") == before_events
     finally:

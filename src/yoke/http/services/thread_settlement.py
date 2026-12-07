@@ -11,12 +11,14 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from time import monotonic
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, TypedDict
 
 import httpx
 
+from yoke._json import is_json_dict, is_json_list
 from yoke.http.errors import ApiError, session_busy, session_not_found
 from yoke.mcp.client import McpClientError, StreamableHttpClient
 from yoke.mcp.config import McpServerConfig
@@ -41,18 +43,35 @@ class ThreadBinding:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
 
-def _result(result: dict[str, Any]) -> dict[str, Any]:
+class T3ThreadState(TypedDict):
+    """The settlement fields Yoke reads from ``t3_thread_read``.
+
+    ``None`` means T3 omitted the flag or sent a non-boolean: state unknown.
+    """
+
+    threadId: str
+    settled: bool | None
+    archived: bool | None
+
+
+def _result(result: dict[str, object]) -> dict[str, object]:
     if result.get("isError"):
         raise McpClientError("T3 thread read failed")
     structured = result.get("structuredContent")
-    if isinstance(structured, dict):
+    if is_json_dict(structured):
         return structured
-    for item in result.get("content", []):
-        if item.get("type") == "text":
-            data = json.loads(item["text"])
-            if isinstance(data, dict):
+    content = result.get("content")
+    for item in content if is_json_list(content) else []:
+        if is_json_dict(item) and item.get("type") == "text":
+            text = item.get("text")
+            data = json.loads(text) if isinstance(text, str) else None
+            if is_json_dict(data):
                 return data
     raise McpClientError("T3 thread read returned no structured state")
+
+
+def _flag(value: object) -> bool | None:
+    return value if isinstance(value, bool) else None
 
 
 class SettlementReadError(McpClientError):
@@ -82,7 +101,7 @@ def _transient(exc: Exception) -> bool:
     return isinstance(exc, (httpx.TransportError, TimeoutError, ConnectionError))
 
 
-def read_thread(binding: ThreadBinding) -> dict[str, Any]:
+def read_thread(binding: ThreadBinding) -> T3ThreadState:
     """Discover scoped identity from the catalogue, outside the model's tools."""
     client = StreamableHttpClient(binding.server, root=binding.server.cwd or Path.cwd())
     capability = "tools/list"
@@ -115,12 +134,16 @@ def read_thread(binding: ThreadBinding) -> dict[str, Any]:
                 {"threadId": thread_id, "limit": 1, "runLimit": 1},
             )
         ).get("thread")
-        if not isinstance(data, dict) or data.get("threadId") != thread_id:
+        if not is_json_dict(data) or data.get("threadId") != thread_id:
             raise SettlementReadError(capability, reason="T3 thread identity mismatch")
-        return data
+        return {
+            "threadId": thread_id,
+            "settled": _flag(data.get("settled")),
+            "archived": _flag(data.get("archived")),
+        }
     except SettlementReadError:
         raise
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - read failures become SettlementReadError without exception text
         raise SettlementReadError(capability, transient=_transient(exc)) from None
     finally:
         client.close()
@@ -202,82 +225,87 @@ class ThreadSettlementService:
                 binding.failures = 0
                 binding.next_read_at = 0.0
                 binding.thread_id = data["threadId"]
-                settled = data.get("settled") is True or data.get("archived") is True
-                active = data.get("settled") is False and data.get("archived") is False
+                settled = data["settled"] is True or data["archived"] is True
+                active = data["settled"] is False and data["archived"] is False
                 # Only undo archives this observer applied. Missing state is unknown.
                 if not settled and (not active or not binding.archived_by_sync):
                     return
-
-                def synchronize() -> None:
-                    if self.bindings.get(session_id) is not binding:
-                        return
-                    record = self.sessions.store.summary_record(session_id)
-                    if record is None:
-                        raise session_not_found()
-                    if (record.archived_at is not None) == settled:
-                        if not settled:
-                            binding.archived_by_sync = False
-                        return
-                    runtime = self.runtimes.get_if_loaded(session_id)
-                    if (
-                        settled
-                        and runtime is not None
-                        and set(runtime.resources.configuration.clients.owners())
-                        - {binding.owner}
-                    ):
-                        return
-                    if settled and runtime is not None and runtime.workers.active_count:
-                        raise session_busy(
-                            "Native workers must drain before settlement."
-                        )
-                    with workspace_lease(self.sessions.store, session_id):
-                        self.sessions.patch_session(
-                            session_id,
-                            title_set=False,
-                            title=None,
-                            pinned_set=False,
-                            pinned=None,
-                            archived_set=True,
-                            archived=settled,
-                        )
-                        binding.archived_by_sync = settled
-
-                await self.runtimes.get_or_start(session_id).idle_mutation(synchronize)
+                await self.runtimes.get_or_start(session_id).idle_mutation(
+                    partial(self._synchronize, session_id, binding, settled)
+                )
             except ApiError as exc:
                 if exc.status_code == 404 and self.bindings.get(session_id) is binding:
                     self.bindings.pop(session_id, None)
                 # Busy/queued sessions are retried after their native work drains.
-            except Exception as exc:
-                if self.bindings.get(session_id) is not binding:
-                    return
-                # Never log credentials, tool output, endpoint URLs or exception text.
-                capability = (
-                    exc.capability if isinstance(exc, SettlementReadError) else "read"
-                )
-                permanent = isinstance(exc, McpClientError) and not _transient(exc)
-                if permanent:
-                    self.bindings.pop(session_id, None)
-                    LOGGER.warning(
-                        "T3 settlement sync disabled for %s provider %s: "
-                        "capability %s unavailable or invalid (%s)",
-                        session_id,
-                        binding.server.name,
-                        capability,
-                        type(exc).__name__,
-                    )
-                    return
-                binding.failures = min(binding.failures + 1, 5)
-                delay = min(300, 30 * 2 ** (binding.failures - 1))
-                binding.next_read_at = monotonic() + delay
-                if binding.failures == 1:
-                    LOGGER.warning(
-                        "T3 settlement read failed for %s provider %s: "
-                        "capability %s; retrying with backoff (%s)",
-                        session_id,
-                        binding.server.name,
-                        capability,
-                        type(exc).__name__,
-                    )
+            except Exception as exc:  # noqa: BLE001 - settlement sync is best effort and must not log exception text
+                self._record_failure(session_id, binding, exc)
+
+    def _synchronize(
+        self, session_id: str, binding: ThreadBinding, settled: bool
+    ) -> None:
+        """Mirror the T3 settlement onto the session's archive flag."""
+        if self.bindings.get(session_id) is not binding:
+            return
+        record = self.sessions.store.summary_record(session_id)
+        if record is None:
+            raise session_not_found()
+        if (record.archived_at is not None) == settled:
+            if not settled:
+                binding.archived_by_sync = False
+            return
+        runtime = self.runtimes.get_if_loaded(session_id)
+        if (
+            settled
+            and runtime is not None
+            and set(runtime.resources.configuration.clients.owners()) - {binding.owner}
+        ):
+            return
+        if settled and runtime is not None and runtime.workers.active_count:
+            raise session_busy("Native workers must drain before settlement.")
+        with workspace_lease(self.sessions.store, session_id):
+            self.sessions.patch_session(
+                session_id,
+                title_set=False,
+                title=None,
+                pinned_set=False,
+                pinned=None,
+                archived_set=True,
+                archived=settled,
+            )
+            binding.archived_by_sync = settled
+
+    def _record_failure(
+        self, session_id: str, binding: ThreadBinding, exc: Exception
+    ) -> None:
+        """Disable or back off a failing binding without logging exception text."""
+        if self.bindings.get(session_id) is not binding:
+            return
+        # Never log credentials, tool output, endpoint URLs or exception text.
+        capability = exc.capability if isinstance(exc, SettlementReadError) else "read"
+        permanent = isinstance(exc, McpClientError) and not _transient(exc)
+        if permanent:
+            self.bindings.pop(session_id, None)
+            LOGGER.warning(
+                "T3 settlement sync disabled for %s provider %s: "
+                "capability %s unavailable or invalid (%s)",
+                session_id,
+                binding.server.name,
+                capability,
+                type(exc).__name__,
+            )
+            return
+        binding.failures = min(binding.failures + 1, 5)
+        delay = min(300, 30 * 2 ** (binding.failures - 1))
+        binding.next_read_at = monotonic() + delay
+        if binding.failures == 1:
+            LOGGER.warning(
+                "T3 settlement read failed for %s provider %s: "
+                "capability %s; retrying with backoff (%s)",
+                session_id,
+                binding.server.name,
+                capability,
+                type(exc).__name__,
+            )
 
     async def watch(self) -> None:
         try:

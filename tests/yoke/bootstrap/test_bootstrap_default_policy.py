@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-# ruff: noqa: D100, D103, S101
-
 from pathlib import Path
+from typing import override
 
 import pytest
 
@@ -87,6 +86,10 @@ def test_gpt_models_use_apply_patch_for_file_write(tmp_path: Path) -> None:
     class GptProvider(StaticProvider):
         provider_name = "test"
         config = Config()
+
+        @override
+        def current_model_id(self) -> str:
+            return self.config.model
 
     resolved = resolve_agent_config(
         root=tmp_path,

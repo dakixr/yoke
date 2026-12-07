@@ -12,8 +12,7 @@ from yoke.mcp_server.config import MCPServerConfig
 from yoke.mcp_server.server import create_service
 from yoke.mcp_server.skills import load_mcp_skill_registry
 
-from .helpers import memory_client
-from .helpers import structured
+from .helpers import memory_client, structured
 
 
 def write_skill(root: Path, name: str, description: str = "Example skill.") -> Path:

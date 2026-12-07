@@ -215,7 +215,7 @@ def test_permission_and_question_waits_publish_waiting_input(tmp_path):
         loop = asyncio.get_running_loop()
         for kind in ("permission", "question"):
 
-            def ask():
+            def ask(kind=kind):
                 with client.waiting(
                     lambda waiting: loop.call_soon_threadsafe(
                         runtime.activity.set_activity,

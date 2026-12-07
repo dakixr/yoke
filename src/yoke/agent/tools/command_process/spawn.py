@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -16,7 +17,7 @@ def open_process(
 
         master_fd, slave_fd = pty.openpty()
         try:
-            process = subprocess.Popen(  # noqa: S603
+            process = subprocess.Popen(
                 argv,
                 cwd=cwd,
                 env=env,
@@ -31,10 +32,11 @@ def open_process(
             os.close(slave_fd)
             raise
         return process, master_fd, slave_fd
-    creationflags = (
-        getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if os.name == "nt" else 0
-    )
-    process = subprocess.Popen(  # noqa: S603
+    if sys.platform == "win32":
+        creationflags = subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        creationflags = 0
+    process = subprocess.Popen(
         argv,
         cwd=cwd,
         env=env,

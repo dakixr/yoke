@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import contextlib
 import multiprocessing
 import os
 import pickle
@@ -11,31 +12,37 @@ import signal
 import threading
 import time
 import weakref
-from collections.abc import Callable
-from multiprocessing.context import BaseContext
-from multiprocessing.context import Process
-from typing import cast
+from multiprocessing.context import BaseContext, SpawnContext, SpawnProcess
 from multiprocessing.queues import Queue
+from typing import Protocol
 
-from yoke.agent.loop.tool_core import cancelled_tool_result
-from yoke.agent.loop.tool_core import execute_tool
+from yoke.agent.loop.tool_core import cancelled_tool_result, execute_tool
 from yoke.agent.loop.types import StopRequested
 from yoke.agent.tools import LocalTool
-from yoke.agent_runs.context import current_binding, release_tool_binding, tool_binding
-from yoke.agent_runs.context import bind_binding
+from yoke.agent_runs.context import (
+    bind_binding,
+    current_binding,
+    release_tool_binding,
+    tool_binding,
+)
 from yoke.agent_runs.protocol import ENVIRONMENT_KEY
-from yoke.ai.providers.usage_context import UsageMetricContext
 from yoke.ai.providers.usage_context import (
+    UsageMetricContext,
     bind_usage_metric_context,
     current_usage_metric_context,
 )
-
 
 TOOL_CANCEL_GRACE_SECONDS = 0.25
 TOOL_CANCEL_KILL_SECONDS = 0.04
 TOOL_POLL_SECONDS = 0.005
 SPAWN_UNSAFE_CONTEXT_KEYS = {"cancel_requested", "provider"}
 _ACTIVE_INVOCATIONS: weakref.WeakSet[ToolProcessInvocation]
+
+
+class EventLike(Protocol):
+    """The part of a thread or process event the child entry point reads."""
+
+    def is_set(self) -> bool: ...
 
 
 class ToolProcessInvocation:
@@ -58,11 +65,7 @@ class ToolProcessInvocation:
         )
         self._cancel_event = self._context.Event()
         self._result_queue: Queue[dict[str, object]] = self._context.Queue(maxsize=1)
-        process_factory = cast(
-            Callable[..., Process],
-            getattr(self._context, "Process"),
-        )
-        self._process: Process = process_factory(
+        self._process: SpawnProcess = self._context.Process(
             target=_tool_process_main,
             args=(
                 tool,
@@ -239,7 +242,7 @@ def _tool_process_main(
     tool: LocalTool | None,
     name: str,
     arguments: dict[str, object],
-    cancel_event,
+    cancel_event: EventLike,
     result_queue: Queue[dict[str, object]],
     usage_context: UsageMetricContext | None = None,
     run_environment: dict[str, str] | None = None,
@@ -260,7 +263,7 @@ def _tool_process_main(
     result_queue.put(_pickle_safe_result(result))
 
 
-def _process_context() -> BaseContext:
+def _process_context() -> SpawnContext:
     return multiprocessing.get_context("spawn")
 
 
@@ -273,7 +276,7 @@ def _tool_for_child_process(
     if context.get_start_method() == "fork":
         return tool
     child_tool = tool.model_copy(deep=False)
-    child_tool._context = _spawn_safe_tool_context(tool._context)
+    child_tool.replace_bindings(_spawn_safe_tool_context(tool.bindings()))
     return child_tool
 
 
@@ -282,7 +285,7 @@ def is_tool_spawnable(tool: LocalTool) -> bool:
     context = _process_context()
     try:
         pickle.dumps(_tool_for_child_process(tool, context))
-    except Exception:
+    except Exception:  # noqa: BLE001 - any pickling failure means not spawnable
         return False
     return True
 
@@ -300,7 +303,7 @@ def _is_spawn_safe_context_value(value: object) -> bool:
         pickle.dumps(value)
     except RuntimeError as exc:
         return "should only be shared between processes through inheritance" in str(exc)
-    except Exception:
+    except Exception:  # noqa: BLE001 - any pickling failure means not spawnable
         return False
     return True
 
@@ -308,13 +311,11 @@ def _is_spawn_safe_context_value(value: object) -> bool:
 def _start_process_group() -> None:
     if os.name == "nt":
         return
-    try:
+    with contextlib.suppress(OSError):
         os.setsid()
-    except OSError:
-        pass
 
 
-def _terminate_process_group(process: Process) -> None:
+def _terminate_process_group(process: SpawnProcess) -> None:
     if os.name != "nt" and process.pid is not None:
         try:
             os.killpg(process.pid, signal.SIGTERM)
@@ -326,7 +327,7 @@ def _terminate_process_group(process: Process) -> None:
     process.terminate()
 
 
-def _kill_process_group(process: Process) -> None:
+def _kill_process_group(process: SpawnProcess) -> None:
     if os.name != "nt" and process.pid is not None:
         try:
             os.killpg(process.pid, signal.SIGKILL)
@@ -341,7 +342,7 @@ def _kill_process_group(process: Process) -> None:
 def _pickle_safe_result(result: dict[str, object]) -> dict[str, object]:
     try:
         pickle.dumps(result)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - child process failures cross the pipe as results
         return {
             "ok": False,
             "error": f"Tool returned a non-serializable result: {exc}",

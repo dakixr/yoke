@@ -4,22 +4,22 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from typing import Any
 
-from yoke.storage.admin import database_info
+from yoke._json import is_json_dict, is_json_list
 from yoke.session.repository.rows import decode_payload_bytes
+from yoke.storage.admin import database_info
 from yoke.storage.database import Database
 
 
-def field_sizes(value: Any) -> tuple[int, int]:
+def field_sizes(value: object) -> tuple[int, int]:
     """Return image-string and usage JSON bytes, without double counting."""
     images = usage = 0
-    if isinstance(value, list):
+    if is_json_list(value):
         for child in value:
             image_size, usage_size = field_sizes(child)
             images += image_size
             usage += usage_size
-    elif isinstance(value, dict):
+    elif is_json_dict(value):
         for key, child in value.items():
             if key == "usage" and isinstance(child, dict):
                 usage += len(

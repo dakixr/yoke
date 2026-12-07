@@ -5,8 +5,10 @@ from dataclasses import dataclass
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
 
-from yoke.cli.interactive.completion import SlashCommandCompleter
-from yoke.cli.interactive.completion import current_skill_mention_token
+from yoke.cli.interactive.completion import (
+    SlashCommandCompleter,
+    current_skill_mention_token,
+)
 
 
 @dataclass

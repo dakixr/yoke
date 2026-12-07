@@ -1,7 +1,5 @@
 """CLI startup recovery without provider requests or changes to saved defaults."""
 
-# ruff: noqa: ANN001, ANN002, ANN003, D103, S101
-
 from __future__ import annotations
 
 import json
@@ -13,22 +11,21 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
+from tests.yoke.cli.daemon_support import serve_app
+from tests.yoke.session_rows import stored_session_bytes
 from yoke.agent.models import Message
 from yoke.ai.providers.plugins import ProviderPluginContext
 from yoke.ai.providers.resolution import UnknownModelError
+from yoke.cli.backend.connection import SessionConnection
+from yoke.cli.backend.startup import run_daemon_cli, run_daemon_interactive
 from yoke.cli.bootstrap.types import ResolvedAgentConfig, ToolLoadReport
 from yoke.cli.config import CLIArgs
-from yoke.cli.config import runtime as config_runtime
 from yoke.cli.config import providers as provider_config
+from yoke.cli.config import runtime as config_runtime
 from yoke.cli.main import app
-from yoke.cli.backend.startup import run_daemon_cli, run_daemon_interactive
-from yoke.session import SessionStore
-
-from tests.yoke.session_rows import stored_session_bytes
-from tests.yoke.cli.daemon_support import serve_app
-from yoke.cli.backend.connection import SessionConnection
 from yoke.daemon.lifecycle import DaemonLifecycle
 from yoke.http.app import HttpAppSettings, create_app
+from yoke.session import SessionStore
 
 from .support import CaptureStream
 

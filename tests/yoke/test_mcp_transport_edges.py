@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import queue
 import subprocess
+from pathlib import Path
 from threading import Event, Thread
-from typing import Any, cast
+from typing import Any, cast, override
 
 import pytest
 
-from yoke.mcp.client import StdioMcpClient
-from yoke.mcp.environment import server_environment
-from yoke.mcp.config import McpServerConfig
-from yoke.mcp_server.search import MCPRipgrepTool
 from yoke.agent.tools.rg import RipgrepTool
+from yoke.mcp.client import StdioMcpClient
+from yoke.mcp.config import McpServerConfig
+from yoke.mcp.environment import server_environment
+from yoke.mcp_server.tools import MCPRipgrepTool
 
 
 def test_reader_discards_response_when_failure_fills_pending_queue(
@@ -26,6 +26,7 @@ def test_reader_discards_response_when_failure_fills_pending_queue(
     failure_delivered, finished = Event(), Event()
 
     class RacingQueue(queue.Queue[dict[str, Any]]):
+        @override
         def put(self, item, block=True, timeout=None):
             if "result" in item:
                 client._fail_pending("client closed")

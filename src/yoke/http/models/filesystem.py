@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from yoke.http.models.common import ApiModel
-from yoke.http.models.common import LocationInfo
+from yoke.http.models.common import ApiModel, LocationInfo
 
 
 class FileEntry(ApiModel):

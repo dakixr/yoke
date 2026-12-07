@@ -1,6 +1,6 @@
 [project]
 name = "yoke"
-version = "4.2.0"
+version = "5.0.0"
 description = "Native Python coding agent CLI and SDK."
 readme = "README.md"
 authors = [
@@ -40,7 +40,7 @@ dev = [
     "pytest-xdist>=3.8.0",
     "pyyaml>=6.0.3",
     "ruff>=0.8",
-    "ty>=0.0.1a0",
+    "ty>=1.2.0",
 ]
 
 [tool.pytest.ini_options]
@@ -63,14 +63,105 @@ constraint-dependencies = [
     "urllib3>=2.8",
 ]
 
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+
+[tool.ruff.lint]
+select = [
+    "E", "W", "F", "I", "UP",  # pycodestyle, pyflakes, isort, pyupgrade
+    "B",        # bugbear: mutable defaults, loop closures, silent excepts
+    "C4",       # comprehension misuse
+    "PIE",      # unnecessary pass/placeholders, duplicate class fields
+    "PERF",     # accidental quadratic loops
+    "FURB",     # modern idioms
+    "SIM",      # collapsible branches
+    "RET",      # redundant returns and assignments before return
+    "ARG",      # unused arguments
+    "ANN",      # every function is annotated
+    "BLE001",   # blind except needs a logged traceback, re-raise, or a reason
+    "SLF001",   # no reaching into another object's private members
+    "C90",      # cyclomatic complexity
+    "PLR0911", "PLR0912", "PLR0913", "PLR0915",  # function size limits
+    "RUF",      # unused noqa, mutable class defaults, ambiguous characters
+    "TID251",   # banned APIs: typing.Any outside trust boundaries
+]
+# Typographic quotes appear verbatim in provider-visible tool instructions.
+allowed-confusables = ["’"]
+ignore = [
+    "E501",  # the formatter owns wrapping; remaining long lines are literals
+]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"typing.Any".msg = "Use a real type, a Protocol, a TypedDict, or yoke._json.JsonValue. Any is reserved for trust boundaries listed in per-file-ignores."
+
+[tool.ruff.lint.mccabe]
+max-complexity = 14
+
+[tool.ruff.lint.pylint]
+max-args = 10
+max-branches = 14
+max-returns = 12
+max-statements = 50
+
+[tool.ruff.lint.flake8-annotations]
+# `*args: object, **kwargs: object` forwarding stays legal.
+allow-star-arg-any = true
+mypy-init-return = true
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = [
+    "ANN",      # test functions and fixtures need no annotations
+    "ARG",      # fixtures and fakes match signatures they ignore
+    "SLF001",   # white-box tests inspect private state
+    "BLE001",   # fakes simulate arbitrary failures
+    "C90", "PLR0911", "PLR0912", "PLR0913", "PLR0915",  # scenario tests run long
+]
+"scripts/**" = ["ANN", "SLF001", "C90", "PLR0912", "PLR0913", "PLR0915", "TID251"]
+"tests/**/*.py" = ["TID251", "B009", "B010"]  # fakes stand in for anything
+"src/yoke/ai/providers/plugin_adapter.py" = ["B009", "B010"]  # untyped plugin objects
+# Trust boundaries where a library signature or sqlite demands Any.
+"src/yoke/daemon/log.py" = ["TID251"]                      # logging.dictConfig
+"src/yoke/daemon/uds.py" = ["TID251"]                      # asyncio exception-handler context
+"src/yoke/cli/tools/decorators.py" = ["TID251"]            # pydantic create_model
+"src/yoke/cli/interactive/prompt/win32.py" = ["TID251"]    # patching prompt_toolkit
+"src/yoke/session/repository/rows.py" = ["TID251"]         # sqlite3 row tuples
+
 [tool.pyright]
 pythonVersion = "3.12"
 extraPaths = ["src"]
 include = ["src/yoke", "tests"]
+# Strict-leaning checks that catch AI-typical mistakes without rejecting the
+# deliberate runtime validation the SDK performs on untrusted callers.
+reportMatchNotExhaustive = "error"
+reportImplicitOverride = "error"
+reportUnnecessaryTypeIgnoreComment = "error"
+reportUnnecessaryCast = "error"
+reportUnusedImport = "error"
+reportUnusedVariable = "error"
+reportUnusedClass = "error"
+reportUnusedExpression = "error"
+reportDeprecated = "error"
+reportPrivateImportUsage = "error"
+reportSelfClsParameterName = "error"
+reportIncompatibleVariableOverride = "error"
+reportInconsistentConstructor = "error"
 
 [tool.ty.environment]
 # The skill folder is data, while its scripts form a standalone Python package.
 root = ["src", ".", "src/yoke/agent/skills/built_in/yoke-subagents"]
+
+[tool.ty.rules]
+# Promote the "possibly" and redundancy checks that catch half-finished edits.
+possibly-missing-attribute = "error"
+possibly-missing-import = "error"
+possibly-unresolved-reference = "error"
+redundant-cast = "error"
+unused-ignore-comment = "error"
+deprecated = "error"
+
+[tool.ty.terminal]
+error-on-warning = true
 
 [build-system]
 requires = ["uv_build>=0.8.4,<0.9.0"]

@@ -1,25 +1,25 @@
-# ruff: noqa: D100, D103, S101
-
 from __future__ import annotations
 
 import base64
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, cast, override
 
 import httpx
 
-from yoke.ai.providers.codex.subscription import CodexSubscriptionConfig
-from yoke.ai.providers.codex.subscription import CodexSubscriptionProvider
-from yoke.ai.providers.codex.subscription import OAuthCredentials
-
+from yoke.ai.providers.codex.subscription import (
+    CodexSubscriptionConfig,
+    CodexSubscriptionProvider,
+    OAuthCredentials,
+)
 
 TINY_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0mQAAAAASUVORK5CYII="
 
 
 class _ImageProvider(CodexSubscriptionProvider):
+    @override
     def _fresh_credentials(self) -> OAuthCredentials:
         return OAuthCredentials(
             access="access-token",
@@ -32,7 +32,7 @@ class _ImageProvider(CodexSubscriptionProvider):
 @contextmanager
 def _provider(
     tmp_path: Path, handler: Callable[[httpx.Request], httpx.Response]
-) -> Iterator[CodexSubscriptionProvider]:
+) -> Generator[CodexSubscriptionProvider]:
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         provider = _ImageProvider(
             CodexSubscriptionConfig(

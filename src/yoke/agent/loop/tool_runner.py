@@ -4,21 +4,29 @@ from __future__ import annotations
 
 import time
 
-from yoke.agent.loop.tool_core import cancelled_tool_result
-from yoke.agent.loop.tool_core import finalize_tool_result
-from yoke.agent.loop.tool_core import is_stopped
-from yoke.agent.loop.in_process_tool import InProcessToolInvocation
-from yoke.agent.loop.in_process_tool import execute_in_process_tool
-from yoke.agent.loop.tool_process import ToolProcessInvocation
-from yoke.agent.loop.tool_process import TOOL_POLL_SECONDS
-from yoke.agent.loop.tool_process import is_tool_spawnable
-from yoke.agent.loop.tool_process import wait_for_tool_process
-from yoke.agent.loop.types import AfterToolCallHook
-from yoke.agent.loop.types import ImmediateToolResult
-from yoke.agent.loop.types import PreparedToolCall
-from yoke.agent.loop.types import StopRequested
-from yoke.agent.models import AgentContext
-from yoke.agent.models import ToolCall
+from yoke.agent.loop.in_process_tool import (
+    InProcessToolInvocation,
+    execute_in_process_tool,
+)
+from yoke.agent.loop.tool_core import (
+    cancelled_tool_result,
+    finalize_tool_result,
+    is_stopped,
+)
+from yoke.agent.loop.tool_process import (
+    TOOL_POLL_SECONDS,
+    ToolProcessInvocation,
+    is_tool_spawnable,
+    wait_for_tool_process,
+)
+from yoke.agent.loop.types import (
+    AfterToolCallHook,
+    AgentEventHandler,
+    ImmediateToolResult,
+    PreparedToolCall,
+    StopRequested,
+)
+from yoke.agent.models import AgentContext, ToolCall
 from yoke.agent.tools import LocalTool
 
 ToolExecutionResult = tuple[
@@ -77,7 +85,7 @@ def execute_tool_calls(
     iteration: int,
     prepared_calls: list[PreparedToolCall | ImmediateToolResult],
     context: AgentContext,
-    emit,
+    emit: AgentEventHandler,
     stop_requested: StopRequested | None,
     after_tool_call: AfterToolCallHook | None,
 ) -> tuple[list[ToolExecutionResult], bool]:
@@ -152,7 +160,7 @@ def append_cancelled_tool_results(
     completed_ids: set[str],
     iteration: int,
     context: AgentContext,
-    emit,
+    emit: AgentEventHandler,
     after_tool_call: AfterToolCallHook | None,
     tools: dict[str, LocalTool],
 ) -> None:
@@ -201,7 +209,7 @@ def _execute_sequential(
     completed_ids: set[str],
     iteration: int,
     context: AgentContext,
-    emit,
+    emit: AgentEventHandler,
     stop_requested: StopRequested | None,
     after_tool_call: AfterToolCallHook | None,
 ) -> tuple[list[ToolExecutionResult], bool]:
@@ -262,7 +270,7 @@ def _execute_parallel(
     completed_ids: set[str],
     iteration: int,
     context: AgentContext,
-    emit,
+    emit: AgentEventHandler,
     stop_requested: StopRequested | None,
     after_tool_call: AfterToolCallHook | None,
 ) -> tuple[list[ToolExecutionResult], bool]:
@@ -290,8 +298,7 @@ def _execute_parallel(
                     tools=tools,
                 )
                 return order_results(prepared_calls, results), True
-            else:
-                done = [invocation for invocation in pending if invocation.done()]
+            done = [invocation for invocation in pending if invocation.done()]
             if not done:
                 time.sleep(TOOL_POLL_SECONDS)
                 continue
@@ -330,7 +337,7 @@ def _requires_sequential_execution(
         return False
     if not tool.execute_in_process and is_tool_spawnable(tool):
         return False
-    return not tool._supports_parallel_in_process()
+    return not tool.supports_parallel_in_process()
 
 
 def _parallel_invocation(

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-# ruff: noqa: S101,S603
-
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -11,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from yoke.agent.models import ConversationEntry, Message
-from yoke.session import SessionStore, SessionTreeIndex
+from yoke.session import SessionStore
 from yoke.session.events import SessionEventJournal
 from yoke.session.queue import prompt_queue_transaction
 from yoke.session.repository.table import SessionTable
@@ -33,14 +31,12 @@ def _saved(tmp_path: Path) -> tuple[SessionStore, Path]:
 def test_metadata_edit_does_not_conflict_with_tree_edits(tmp_path: Path) -> None:
     store, _ = _saved(tmp_path)
     record = store.load("shared")
-    tree = SessionTreeIndex(record.conversation_entries, record.leaf_id)
     store.set_title(
         "shared", "Concurrent title", existing_record=store.summary_record("shared")
     )
-    store.save_tree_delta(
+    store.save_indexed_tree_navigation(
         "shared",
         existing_record=record,
-        tree_index=tree,
         leaf_id=record.conversation_entries[0].id,
     )
     loaded = store.load("shared")
@@ -61,13 +57,15 @@ def test_writes_roll_back_together_and_after_commit_waits(tmp_path: Path) -> Non
     store, directory = _saved(tmp_path)
     journal = SessionEventJournal(directory)
     published: list[int] = []
-    with pytest.raises(RuntimeError):
-        with prompt_queue_transaction(directory, "shared") as transaction:
-            transaction.snapshot.revision += 1
-            transaction.commit()
-            event = journal.append("shared", "test.event")
-            journal.after_commit(lambda: published.append(event.seq))
-            raise RuntimeError("abort")
+    with (
+        pytest.raises(RuntimeError),
+        prompt_queue_transaction(directory, "shared") as transaction,
+    ):
+        transaction.snapshot.revision += 1
+        transaction.commit()
+        event = journal.append("shared", "test.event")
+        journal.after_commit(lambda: published.append(event.seq))
+        raise RuntimeError("abort")
     assert published == []
     assert journal.latest_sequence("shared") == 0
 
@@ -100,10 +98,9 @@ def test_after_commit_runs_all_callbacks_before_reporting_failure(
     def succeed() -> None:
         called.append("second")
 
-    with pytest.raises(RuntimeError, match="subscriber failed"):
-        with database.write():
-            database.after_commit(fail)
-            database.after_commit(succeed)
+    with pytest.raises(RuntimeError, match="subscriber failed"), database.write():
+        database.after_commit(fail)
+        database.after_commit(succeed)
 
     assert called == ["first", "second"]
     with database.write():
@@ -152,16 +149,14 @@ def test_sql_reads_follow_appends_and_rewrites(tmp_path: Path) -> None:
     record = store.load("shared")
     signature = store.session_file_signature("shared")
     assert signature is not None
-    tree = SessionTreeIndex(record.conversation_entries, record.leaf_id)
     entry = ConversationEntry(
         kind="user", message=Message.user("more"), parent_id=record.leaf_id
     )
-    record = store.save_tree_delta(
+    record = store.save_indexed_tree_navigation(
         "shared",
         existing_record=record,
-        tree_index=tree,
         leaf_id=entry.id,
-        appended_entries=[entry],
+        appended_entries=(entry,),
     )
     from yoke.http.reads.message_index import SessionMessageIndex
 
@@ -179,7 +174,6 @@ def test_sql_reads_follow_appends_and_rewrites(tmp_path: Path) -> None:
             update={"conversation_entries": [replacement], "leaf_id": replacement.id}
         ),
         existing=loaded,
-        appended=None,
     )
     page = SessionMessageIndex(store).page(
         "shared", limit=10, order="desc", anchor_id=None
@@ -219,10 +213,12 @@ def test_disposable_synchronous_override_preserves_transactions(tmp_path):
                 assert connection.execute("PRAGMA journal_mode").fetchone() == ("wal",)
             with database.write() as connection:
                 connection.execute("CREATE TABLE disposable (value INTEGER)")
-            with pytest.raises(RuntimeError, match="rollback"):
-                with database.write() as connection:
-                    connection.execute("INSERT INTO disposable VALUES (1)")
-                    raise RuntimeError("rollback")
+            with (
+                pytest.raises(RuntimeError, match="rollback"),
+                database.write() as connection,
+            ):
+                connection.execute("INSERT INTO disposable VALUES (1)")
+                raise RuntimeError("rollback")
             with database.read() as connection:
                 assert connection.execute("SELECT * FROM disposable").fetchall() == []
         finally:

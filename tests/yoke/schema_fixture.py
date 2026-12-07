@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -43,12 +44,10 @@ def fresh_database_from_schema(
             with NamedTemporaryFile(dir=path.parent) as source:
                 source.write(empty_schema)
                 source.flush()
-                try:
-                    # Publish a complete, independent inode without replacing a
-                    # database another first-open caller has already created.
+                # Publish a complete, independent inode without replacing a
+                # database another first-open caller has already created.
+                with contextlib.suppress(FileExistsError):
                     os.link(source.name, path)
-                except FileExistsError:
-                    pass
         # These disposable databases test higher-level behavior, not power-loss
         # durability. Storage/migration/import/atomic-write cases stay NORMAL.
         initialize(database, path, migrate=migrate, synchronous="OFF")

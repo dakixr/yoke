@@ -1,33 +1,29 @@
-# ruff: noqa: D100,D103,S101
-
 from __future__ import annotations
 
 import base64
 import json
-from threading import Event
 from pathlib import Path
+from threading import Event
 from typing import cast
 
 import httpx
 import pytest
 
-from yoke.agent.models import Message
-from yoke.agent.models import ToolCall
-from yoke.agent.models import ToolFunction
-from yoke.ai.providers.codex.subscription import CodexSubscriptionConfig
-from yoke.ai.providers.codex.subscription import CodexSubscriptionProvider
-from yoke.ai.providers.codex.subscription import CodexProfileStore
-from yoke.ai.providers.codex.subscription import CODEX_CLI_ORIGINATOR
-from yoke.ai.providers.codex.subscription import OAUTH_PROVIDER_ID
-from yoke.ai.providers.codex.subscription import OAuthCredentials
-from yoke.ai.providers.codex.subscription import X_CODEX_TURN_STATE_HEADER
-from yoke.ai.providers.codex.subscription import (
-    X_OPENAI_INTERNAL_CODEX_RESPONSES_LITE_HEADER,
-)
-from yoke.ai.providers.codex.subscription import clamp_reasoning_effort
-from yoke.ai.providers.codex.subscription import convert_messages
-from yoke.ai.providers.codex.subscription import is_invalid_oauth_token_error
+from yoke.agent.models import Message, ToolCall, ToolFunction
 from yoke.ai.providers.base import ProviderCancelledError
+from yoke.ai.providers.codex.subscription import (
+    CODEX_CLI_ORIGINATOR,
+    OAUTH_PROVIDER_ID,
+    X_CODEX_TURN_STATE_HEADER,
+    X_OPENAI_INTERNAL_CODEX_RESPONSES_LITE_HEADER,
+    CodexProfileStore,
+    CodexSubscriptionConfig,
+    CodexSubscriptionProvider,
+    OAuthCredentials,
+    clamp_reasoning_effort,
+    convert_messages,
+    is_invalid_oauth_token_error,
+)
 from yoke.ai.providers.codex.websocket.config import (
     CodexConfig as CodexWebSocketsConfig,
 )
@@ -489,3 +485,52 @@ def test_codex_profile_store_keeps_local_profile_when_quota_probe_fails(
 
     assert profile_name == "dr7878"
     assert credentials.account_id == "acct_dr7878"
+
+
+@pytest.mark.parametrize("null_account_id", [False, True])
+def test_codex_profile_recovers_account_id_from_jwt(
+    tmp_path: Path, null_account_id: bool
+) -> None:
+    path = tmp_path / "accounts" / "good" / "auth.json"
+    path.parent.mkdir(parents=True)
+    tokens: dict[str, str | None] = {
+        "access_token": _fake_access_token(account_id="acct_jwt"),
+        "refresh_token": "refresh-token",
+    }
+    if null_account_id:
+        tokens["account_id"] = None
+    path.write_text(json.dumps({"tokens": tokens}), encoding="utf-8")
+    store = CodexProfileStore(
+        path.parent.parent, tmp_path / "auths.json", tmp_path / "selection.json", 1800
+    )
+    store._write_selection("good")
+
+    assert store.fresh_credentials().account_id == "acct_jwt"
+
+
+@pytest.mark.parametrize("broken_auth", ['{"tokens": null}', "[]", "{"])
+def test_codex_profile_store_skips_bad_sibling(
+    tmp_path: Path, broken_auth: str
+) -> None:
+    accounts = tmp_path / "accounts"
+    for name in ("a-bad", "good"):
+        (accounts / name).mkdir(parents=True)
+    (accounts / "a-bad" / "auth.json").write_text(broken_auth, encoding="utf-8")
+    (accounts / "good" / "auth.json").write_text(
+        json.dumps(
+            {
+                "tokens": {
+                    "access_token": _fake_access_token(account_id="acct_good"),
+                    "refresh_token": "refresh-token",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    store = CodexProfileStore(
+        accounts, tmp_path / "auths.json", tmp_path / "selection.json", 1800
+    )
+    store._write_selection("good")
+
+    credentials, name = store.fresh_credentials_with_profile()
+    assert (name, credentials.account_id) == ("good", "acct_good")

@@ -10,12 +10,13 @@ from yoke.agent.capabilities import resolve_builtin_capability
 from yoke.agent.context import ContextManager
 from yoke.agent.loop.agent import RuntimeAgent
 from yoke.agent.models import Message
-from yoke.agent.skills import ActiveSkill
-from yoke.agent.skills import SkillRegistry
-from yoke.agent.tools import RegisterTools
-from yoke.agent.tools import ToolRegistrationContext
-from yoke.agent.tools import ToolRegistrationResult
-from yoke.agent.tools import never_cancel
+from yoke.agent.skills import ActiveSkill, SkillRegistry
+from yoke.agent.tools import (
+    RegisterTools,
+    ToolRegistrationContext,
+    ToolRegistrationResult,
+    never_cancel,
+)
 from yoke.agent.tools.context import resolve_model_identity
 
 if TYPE_CHECKING:
@@ -32,9 +33,9 @@ def build_runtime_agent(
     *,
     provider: Provider,
     config: RunConfig,
+    root: Path,
 ) -> RuntimeAgent:
     """Build a runtime agent from the public SDK run configuration."""
-    root = Path(config.root).resolve()
     active_skills = [skill.to_active_skill() for skill in config.skills]
     available_skills = [
         skill.to_skill_spec()
@@ -148,8 +149,7 @@ def bind_agent_tools_result(
     registration_context: ToolRegistrationContext | None = None,
 ) -> ToolRegistrationResult:
     """Bind SDK tools and preserve capability system messages."""
-    from yoke.agent.tools import LocalTool
-    from yoke.agent.tools import WorkspaceTool
+    from yoke.agent.tools import LocalTool, WorkspaceTool
 
     bound_tools: list[LocalTool] = []
     system_messages: list[Message] = []
@@ -201,7 +201,7 @@ def bind_agent_tools_from_context(
     tools: Sequence[AgentTool],
     *,
     root: Path,
-    context,
+    context: ToolRegistrationContext,
     skill_registry: SkillRegistry | None = None,
     active_skills: Sequence[ActiveSkill] | None = None,
     enable_skill_tool: bool = True,

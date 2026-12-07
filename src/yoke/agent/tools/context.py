@@ -9,11 +9,11 @@ from typing import TYPE_CHECKING
 
 from yoke.agent.models import Message
 from yoke.ai.providers.base import (
-    BaseProvider,
     ModelCatalogProvider,
     Provider,
     provider_identity,
 )
+from yoke.ai.providers.plugin_adapter import PluginProvider
 
 if TYPE_CHECKING:
     from yoke.agent.tools.base import LocalTool
@@ -98,44 +98,11 @@ class ToolRegistrationContext:
 
 
 @dataclass(slots=True, frozen=True)
-class ToolRuntimeContext:
+class ToolRuntimeContext(ToolRegistrationContext):
     """Provider and workspace context available during tool execution."""
 
-    root: Path
-    home: Path
-    provider: Provider
-    model: ModelIdentity
-    session: ToolSessionContext = field(
-        default_factory=ToolSessionContext, kw_only=True
-    )
-    cancel_requested: Callable[[], bool] = never_cancel
     command_process_manager: object | None = None
     seen_command_completion_events: set[str] | None = None
-
-    @property
-    def provider_name(self) -> str:
-        """Return the stable provider identifier."""
-        return self.model.provider_name
-
-    @property
-    def model_id(self) -> str | None:
-        """Return the selected model identifier."""
-        return self.model.model_id
-
-    @property
-    def model_name(self) -> str | None:
-        """Return the selected model identifier."""
-        return self.model.model_name
-
-    @property
-    def model_key(self) -> str | None:
-        """Return the provider-qualified model identifier."""
-        return self.model.model_key
-
-    @property
-    def reasoning_effort(self) -> str | None:
-        """Return the selected reasoning effort."""
-        return self.model.reasoning_effort
 
 
 @dataclass(slots=True, frozen=True)
@@ -176,11 +143,10 @@ def normalize_tool_registration(
 def resolve_model_identity(provider: Provider) -> ModelIdentity:
     """Resolve normalized public identity metadata from a provider."""
     identity = provider_identity(provider)
-    provider_name = (
-        identity.name.strip().lower()
-        if isinstance(provider, BaseProvider)
-        else _provider_name(provider)
-    )
+    if isinstance(provider, PluginProvider):
+        provider_name = provider.tool_provider_name
+    else:
+        provider_name = provider.provider_name.strip() or type(provider).__name__
     model_id = identity.model
     reasoning_effort = identity.reasoning_effort
     if not isinstance(reasoning_effort, str) or not reasoning_effort.strip():
@@ -193,20 +159,8 @@ def resolve_model_identity(provider: Provider) -> ModelIdentity:
         if model_info is not None:
             supports_image_inputs = model_info.supports_image_inputs
     return ModelIdentity(
-        provider_name=provider_name,
+        provider_name=provider_name.lower(),
         model_id=model_id,
         reasoning_effort=reasoning_effort,
         supports_image_inputs=supports_image_inputs,
     )
-
-
-def _provider_name(provider: object) -> str:
-    candidate = getattr(provider, "provider_name", None)
-    if not isinstance(candidate, str) or not candidate.strip():
-        config = getattr(provider, "config", None)
-        candidate = getattr(config, "provider_name", None)
-        if not isinstance(candidate, str) or not candidate.strip():
-            candidate = getattr(config, "name", None)
-    if not isinstance(candidate, str) or not candidate.strip():
-        candidate = provider.__class__.__name__
-    return candidate.strip().lower()

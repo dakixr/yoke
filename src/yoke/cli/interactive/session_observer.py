@@ -11,7 +11,7 @@ import httpx
 
 from yoke.agent.models import Message
 from yoke.cli.backend.daemon import DaemonSessionBackend
-from yoke.cli.backend.events import BackendEvent, agent_event, AGENT_EVENTS
+from yoke.cli.backend.events import AGENT_EVENTS, BackendEvent, agent_event
 from yoke.cli.backend.headless import input_output
 from yoke.cli.backend.values import EventRenderer
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import socket
 from types import SimpleNamespace
 
 import pytest
@@ -18,7 +17,7 @@ from yoke.mcp_server.results.store import ResultStore
 
 def test_run_reporting_tcp_requires_issued_capability(monkeypatch):
     # Exercise the actual Windows fallback on Linux as well.
-    monkeypatch.delattr(socket, "SO_PEERCRED", raising=False)
+    monkeypatch.setattr("yoke.agent_runs.server.PEER_CREDENTIALS", False)
     registry = AgentRunRegistry()
     try:
         address = registry.address()

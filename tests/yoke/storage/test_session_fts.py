@@ -45,7 +45,6 @@ def test_search_tracks_insert_rewrite_fork_title_delete_and_rollback(tmp_path: P
             update={"conversation_entries": [replacement], "leaf_id": replacement.id}
         ),
         existing=existing,
-        appended=None,
     )
     assert search(store, "firstneedle")[1] == 0
     store.fork("s", new_session_id_value="f", materialize_result=False)
@@ -152,7 +151,6 @@ def test_retention_and_compaction_rewrites_keep_search_current(tmp_path: Path):
             update={"conversation_entries": [summary], "leaf_id": summary.id}
         ),
         existing=existing,
-        appended=None,
     )
     assert search(store, "discardneedle")[1] == 0
     assert search(store, "keepneedle")[1] == 0
@@ -228,8 +226,8 @@ def test_v7_backfill_is_atomic_backed_up_and_idempotent(tmp_path: Path, monkeypa
 def test_image_storage_compaction_preserves_search_and_entry_text(
     tmp_path: Path, monkeypatch
 ):
-    from yoke.storage.compactor import compact_batch
     from yoke.storage.blob_codec import decode_blob
+    from yoke.storage.compactor import compact_batch
 
     store = SessionStore(tmp_path, migrate=True)
     record = store.save(
@@ -284,23 +282,19 @@ def test_legacy_tool_injections_are_excluded_after_classification(tmp_path: Path
 
 
 def test_proven_tree_append_and_branch_compaction_remain_searchable(tmp_path: Path):
-    from yoke.session import SessionTreeIndex
-
     store = SessionStore(tmp_path, migrate=True)
     record = store.save("s", [Message.user("firstbranchneedle")])
-    index = SessionTreeIndex(record.conversation_entries, record.leaf_id)
     assistant = ConversationEntry(
         id="answer",
         kind="assistant",
         parent_id=record.leaf_id,
         message=Message.assistant("appendneedle"),
     )
-    record = store.save_tree_delta(
+    record = store.save_indexed_tree_navigation(
         "s",
         existing_record=record,
-        tree_index=index,
         leaf_id=assistant.id,
-        appended_entries=[assistant],
+        appended_entries=(assistant,),
     )
     assert search(store, "appendneedle")[1] == 1
     summary = ConversationEntry(
@@ -312,7 +306,7 @@ def test_proven_tree_append_and_branch_compaction_remain_searchable(tmp_path: Pa
     store.save(
         "s",
         [],
-        conversation_entries=[*record.conversation_entries, summary],
+        conversation_entries=[*record.conversation_entries, assistant, summary],
         leaf_id=summary.id,
     )
     assert search(store, "appendneedle")[1] == 1

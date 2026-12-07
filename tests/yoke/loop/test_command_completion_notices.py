@@ -1,34 +1,30 @@
 from __future__ import annotations
 
-# ruff: noqa: D100, D101, D102, D103, S101
-
-from dataclasses import replace
-from datetime import UTC
-from datetime import datetime
 import json
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
+from typing import cast, override
 
 import pytest
 
 from yoke.agent.internal_events import is_command_completion_message
 from yoke.agent.loop import RuntimeAgent
-from yoke.agent.models import AgentContext
-from yoke.agent.models import Message
-from yoke.agent.models import ToolCall
-from yoke.agent.models import ToolFunction
+from yoke.agent.models import AgentContext, Message, ToolCall, ToolFunction
 from yoke.agent.tools import ProcessReadTool
-from yoke.agent.tools.command_process import CommandProcessManager
-from yoke.agent.tools.command_process import CommandProcessSnapshot
-from yoke.agent.tools.command_process.types import (
-    CommandProcessOutputPage,
-    CommandProcessOutputChunk,
+from yoke.agent.tools.command_process import (
+    CommandProcessManager,
+    CommandProcessSnapshot,
+    command_completion_event_id,
 )
-from yoke.agent.tools.command_process import command_completion_event_id
-from yoke.agent.tools.command_process.types import MAX_COMPLETED_PROCESS_COUNT
+from yoke.agent.tools.command_process.types import (
+    MAX_COMPLETED_PROCESS_COUNT,
+    CommandProcessOutputChunk,
+    CommandProcessOutputPage,
+)
 from yoke.agent.tools.processes.cursor import ProcessPosition
 from yoke.agent.tools.processes.observation import page
-from yoke.ai.providers.base import Provider
+from yoke.ai.providers.base import ProviderDefaults
 
 
 def _completion_snapshot(
@@ -56,6 +52,7 @@ class _ReadableCommandProcessManager(CommandProcessManager):
         super().__init__()
         self.process_snapshot = snapshot
 
+    @override
     def observe_output(
         self, session_id: int, *, after_seq: int, limit: int
     ) -> tuple[CommandProcessSnapshot, CommandProcessOutputPage]:
@@ -70,7 +67,7 @@ class _ReadableCommandProcessManager(CommandProcessManager):
         )
 
 
-class NoticeRecordingProvider(Provider):
+class NoticeRecordingProvider(ProviderDefaults):
     def __init__(self, *responses: Message) -> None:
         self.messages: list[Message] = []
         self.responses = iter(responses)

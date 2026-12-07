@@ -51,9 +51,11 @@ def test_credential_lock_timeout_leaves_existing_lock_untouched(
         profiles, "time", SimpleNamespace(monotonic=lambda: next(clock))
     )
 
-    with pytest.raises(ProviderError) as caught:
-        with profiles._credential_lock(lock_path, label=label):
-            pytest.fail("An existing lock must not be acquired.")
+    with (
+        pytest.raises(ProviderError) as caught,
+        profiles._credential_lock(lock_path, label=label),
+    ):
+        pytest.fail("An existing lock must not be acquired.")
 
     assert str(caught.value) == f"Timed out waiting for {label} lock {lock_path}."
     assert lock_path.read_text() == "another process"

@@ -15,14 +15,13 @@ from yoke.agent.skills import ActiveSkill, SkillRegistry, load_skill_registry
 from yoke.agent.skills.paths import default_skill_dirs
 from yoke.agent.tools import ToolRegistrationContext, ToolRegistrationResult
 from yoke.agent.tools.context import ToolSessionContext
-from yoke.environment import current_environment
-from yoke.ai.providers.base import Provider
-from yoke.ai.providers.model_selection import current_model_id_from_config
+from yoke.ai.providers.base import Provider, provider_identity
 from yoke.ai.providers.resolution import UnknownModelError
 from yoke.cli.bootstrap.config import ToolDiscoveryProvider, resolve_agent_config
 from yoke.cli.bootstrap.types import ToolLoadReport
 from yoke.cli.config.providers import build_provider_from_args, prepare_provider_args
 from yoke.cli.config.resources import close_quietly
+from yoke.environment import current_environment
 from yoke.session.workspace import (
     WorkspaceUnavailable,
     inspect_workspace,
@@ -91,7 +90,7 @@ def build_cli_agent_from_args(
     except BaseException as exc:
         try:
             close_quietly(provider, suppress_errors=False)
-        except Exception:
+        except Exception:  # noqa: BLE001 - best-effort cleanup must not mask the original startup failure
             logger.debug(
                 "Could not close provider after startup failure", exc_info=True
             )
@@ -125,12 +124,11 @@ def _build_startup_provider(
             args, provider_name=exc.provider_name, model=None, reasoning_effort=None
         )
         provider = build_provider_from_args(fallback_args)
-        config = getattr(provider, "config", None)
-        model = current_model_id_from_config(config)
-        effort = getattr(config, "reasoning_effort", None)
+        identity = provider_identity(provider)
+        model = identity.model
         args.provider_name = exc.provider_name
         args.model = model
-        args.reasoning_effort = effort if isinstance(effort, str) else None
+        args.reasoning_effort = identity.reasoning_effort
         replacement = (
             f"{exc.provider_name}:{model}"
             if model is not None

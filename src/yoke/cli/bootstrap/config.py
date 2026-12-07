@@ -4,27 +4,24 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import ClassVar
 
-from yoke.agent.models import Message
-from yoke.agent.tools import ToolRegistrationContext
-from yoke.agent.tools.context import ToolSessionContext
-from yoke.agent.tools import never_cancel
-from yoke.agent.tools.context import resolve_model_identity
 from yoke.agent.instructions import build_system_messages
-from yoke.ai.providers.base import Provider
-from yoke.cli.bootstrap.tools import load_tools
-from yoke.cli.bootstrap.tools import resolve_tool_overrides
-from yoke.cli.bootstrap.types import ResolvedAgentConfig
-from yoke.cli.bootstrap.types import ToolLoadReport
-from yoke.cli.tools.policy import LoadedWorkspaceConfig
-from yoke.cli.tools.policy import default_yoke_config
-from yoke.cli.tools.policy import is_tool_allowed
-from yoke.cli.tools.policy import load_global_config
-from yoke.cli.tools.policy import load_workspace_config
-from yoke.cli.tools.policy import merge_configs
-from yoke.cli.tools.policy import unmatched_capability_ids
-from yoke.cli.tools.policy import unmatched_tool_names
+from yoke.agent.models import Message
+from yoke.agent.tools import ToolRegistrationContext, never_cancel
+from yoke.agent.tools.context import ToolSessionContext, resolve_model_identity
+from yoke.ai.providers.base import Provider, ProviderDefaults
+from yoke.cli.bootstrap.tools import load_tools, resolve_tool_overrides
+from yoke.cli.bootstrap.types import ResolvedAgentConfig, ToolLoadReport
+from yoke.cli.tools.policy import (
+    LoadedWorkspaceConfig,
+    default_yoke_config,
+    is_tool_allowed,
+    load_global_config,
+    load_workspace_config,
+    merge_configs,
+    unmatched_capability_ids,
+    unmatched_tool_names,
+)
 
 
 def resolve_agent_config(
@@ -141,12 +138,11 @@ def load_effective_workspace_config(
     return LoadedWorkspaceConfig(path=None, config=default_yoke_config())
 
 
-class ToolDiscoveryProvider:
+class ToolDiscoveryProvider(ProviderDefaults):
     """Non-executable provider used by provider-less discovery commands."""
 
     provider_name = "unavailable"
-    supports_image_inputs: ClassVar[bool] = False
-    max_images_per_message: ClassVar[int | None] = None
+    supports_image_inputs = False
 
     def complete(
         self,

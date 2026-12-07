@@ -70,8 +70,9 @@ def test_port_source_keeps_explicit_default_strict(
 
 def test_status_reports_recorded_fallback_port(tmp_path, monkeypatch, short_socket_dir):
     import httpx
-    from yoke.daemon import client
+
     from yoke.cli.daemon_app import daemon_app
+    from yoke.daemon import client
 
     paths = DaemonPaths(tmp_path, short_socket_dir)
     monkeypatch.setattr(DaemonPaths, "default", lambda: paths)

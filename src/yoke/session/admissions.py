@@ -3,22 +3,27 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
-from pydantic import BaseModel
-from pydantic import Field, model_serializer, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from yoke.session.input_phase import (
     InputPhase,
-    Queued,
+    Outcome,
+    PauseCause,
     Paused,
     Promoted,
+    Queued,
+    Removed,
     Running,
     Settled,
-    Removed,
-    PauseCause,
 )
-
 from yoke.session.inputs import ensure_input_row, session_database, sync_input_row
 
 INPUT_ID_METADATA_KEY = "yoke_input_id"
@@ -52,13 +57,13 @@ class AdmissionRecord(BaseModel):
     promoted_seq: int | None = None
     client_id: str | None = None
 
-    def __init__(self, **data: Any) -> None:  # noqa: ANN401
+    def __init__(self, **data: object) -> None:
         # Legacy callers can still supply state and settlement projection fields.
         super().__init__(**data)
 
     @model_validator(mode="before")
     @classmethod
-    def legacy_phase(cls, value):  # noqa: ANN001, ANN206
+    def legacy_phase(cls, value: object) -> object:
         """Read pre-v6 records and legacy in-process constructors once."""
         if isinstance(value, dict) and "phase" not in value:
             value = dict(value)
@@ -89,7 +94,7 @@ class AdmissionRecord(BaseModel):
         return isinstance(self.phase, Settled)
 
     @property
-    def outcome(self):  # noqa: ANN201
+    def outcome(self) -> Outcome | None:
         return self.phase.outcome if isinstance(self.phase, Settled) else None
 
     @property
@@ -111,7 +116,9 @@ class AdmissionRecord(BaseModel):
         return None
 
     @model_serializer(mode="wrap")
-    def legacy_projection(self, handler):  # noqa: ANN001, ANN201
+    def legacy_projection(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, object]:
         result = handler(self)
         result.update(
             state=self.state,

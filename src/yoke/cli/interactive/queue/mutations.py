@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
-
 from threading import Lock
 
+from yoke.cli.backend.daemon import DaemonActiveSession
+from yoke.cli.backend.daemon.queue import (
+    PromptQueueRevisionConflict,
+    commit_prompt_queue,
+    load_prompt_queue_state,
+)
 from yoke.cli.image_input import ImageAttachment
 from yoke.cli.interactive.common import PendingPrompt, PromptCliState, session_busy
 from yoke.cli.interactive.queue.images import (
@@ -16,19 +21,13 @@ from yoke.cli.interactive.queue.images import (
 from yoke.cli.interactive.queue.images import (
     remove_pending_image as remove_pending_image,
 )
-from yoke.cli.backend.daemon.queue import (
-    PromptQueueRevisionConflict,
-    commit_prompt_queue,
-    load_prompt_queue_state,
-)
 from yoke.cli.interactive.queue.snapshot import (
     queue_ensure_session,
     queue_install_loaded,
     queue_refresh_if_changed,
     queue_reload,
 )
-from yoke.cli.backend.daemon import DaemonActiveSession
-from yoke.session.queue import next_eligible_index, remove_occurrences
+from yoke.session.queue import remove_occurrences
 
 QUEUE_MANAGER_CONFLICT_NOTICE = (
     "Queue changed while the manager was open. Reloaded the latest queue; "
@@ -45,6 +44,7 @@ def replace_prompt_queue(
     expected_revision: int,
 ) -> bool:
     """Save a manager replacement, rejecting any concurrent queue change."""
+    del state_lock
     with state.queue_lock:
         queue_ensure_session(state, active_session)
         if state.queue_revision != expected_revision:
@@ -75,6 +75,7 @@ def queue_prompt_submission(
     consumed_images: list[ImageAttachment],
 ) -> bool:
     """Commit one submitted prompt and its consumed images together."""
+    del state_lock
     with state.queue_lock:
         queue_ensure_session(state, active_session)
         consumed_paths = [image.path for image in consumed_images]
@@ -134,6 +135,7 @@ def observe_prompt_submission(
     active_session: DaemonActiveSession,
 ) -> tuple[list[ImageAttachment], bool]:
     """Return stable images and idleness after observing the current revision."""
+    del state_lock
     with state.queue_lock:
         queue_ensure_session(state, active_session)
         queue_refresh_if_changed(state, active_session)
@@ -141,33 +143,3 @@ def observe_prompt_submission(
             state.view is not None or not state.pending_prompts
         )
         return list(state.pending_images), idle
-
-
-def dequeue_prompt(
-    *,
-    state: PromptCliState,
-    state_lock: Lock,
-    active_session: DaemonActiveSession,
-    steering_only: bool = False,
-) -> PendingPrompt | None:
-    """Remove and return the next eligible item from authoritative state."""
-    # Promotion belongs to the daemon. Refresh without removing an admission.
-    with state.queue_lock:
-        queue_reload(state, active_session)
-    return None
-
-
-def next_pending_prompt_index(
-    prompts: list[PendingPrompt],
-    *,
-    steering_only: bool = False,
-) -> int | None:
-    """Return the first runnable steering item, then ordinary queued work."""
-    return next_eligible_index(
-        prompts, allow_queue=not steering_only, runnable=_cli_runnable
-    )
-
-
-def _cli_runnable(prompt: PendingPrompt) -> bool:
-    """Keep HTTP-owned attachment/continuation inputs with the native daemon."""
-    return not prompt.continuation and not prompt.attachments

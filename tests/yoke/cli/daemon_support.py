@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import secrets
+import socket
+import sys
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
-
-import socket
-import secrets
-import sys
 
 import uvicorn
 from fastapi import FastAPI
@@ -21,7 +20,7 @@ from yoke.daemon.transport import TcpEndpoint
 
 
 @contextmanager
-def serve_app(app: FastAPI) -> Iterator[DaemonHandle]:
+def serve_app(app: FastAPI) -> Generator[DaemonHandle]:
     """Serve on an isolated local endpoint; close all streams before shutdown."""
     with TemporaryDirectory(prefix="yk-cli-") as directory:
         endpoint = Path(directory) / "http.sock"

@@ -2,30 +2,31 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import ExitStack, contextmanager
-from pathlib import Path
 from functools import partial
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 
 from yoke.agent.loop import RuntimeAgent
 from yoke.agent.models import Message
-from yoke.ai.providers.base import Provider
+from yoke.ai.providers.base import ProviderDefaults
 from yoke.cli.backend.connection import SessionConnection
 from yoke.cli.backend.daemon import DaemonSessionBackend
 from yoke.cli.bootstrap.types import ToolLoadReport
 from yoke.cli.config.runtime import BuiltCLIAgent
-from yoke.daemon.lifecycle import DaemonLifecycle
 from yoke.daemon.client import DaemonHandle
+from yoke.daemon.lifecycle import DaemonLifecycle
 from yoke.http.app import HttpAppSettings, create_app
+from yoke.http.models.session import SessionCreateResponse, SessionResponse
 from yoke.session import SessionRecord, SessionStore
 
 from .daemon_support import serve_app
 
 
-class ReplyProvider(Provider):
+class ReplyProvider(ProviderDefaults):
     """A provider fixture with separate title and ordinary-turn responses."""
 
     def complete(
@@ -93,13 +94,17 @@ class TerminalDaemon:
         )
         self.stack.callback(connection.close)
         if self.store.exists(session_id):
-            data = connection.session_request("GET")["data"]
+            data = SessionResponse.model_validate(
+                connection.session_request("GET")
+            ).data
         else:
-            data = connection.request(
-                "POST",
-                "session",
-                json={"id": session_id, "location": {"directory": str(root)}},
-            )["data"]
+            data = SessionCreateResponse.model_validate(
+                connection.request(
+                    "POST",
+                    "session",
+                    json={"id": session_id, "location": {"directory": str(root)}},
+                )
+            ).data
         connection.start()
         return DaemonSessionBackend(connection, data)
 
@@ -108,7 +113,7 @@ class TerminalDaemon:
 def terminal_daemon(
     monkeypatch: pytest.MonkeyPatch,
     factory: Callable[[SessionRecord], RuntimeAgent] | None = None,
-) -> Iterator[TerminalDaemon]:
+) -> Generator[TerminalDaemon]:
     """Never discover, start or connect to the host's production daemon."""
     with ExitStack() as stack:
         yield TerminalDaemon(

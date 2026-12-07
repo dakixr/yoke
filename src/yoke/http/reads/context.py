@@ -5,12 +5,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from yoke.agent.models import MemorySnapshot, Message
-from yoke.agent.session_tree import SessionTree
-from yoke.agent.session_tree.projections import ConversationProjection
 from yoke.http.models.session import ContextData, ContextMessage, ContextResponse
 from yoke.http.reads.message_index.models import ContextIndexWindow
 from yoke.http.services.projectors import project_message_content
-from yoke.session.repository.models import SessionRecord
 
 
 def project_indexed_context(
@@ -60,51 +57,6 @@ def project_indexed_context(
             retained_chars=retained_chars,
             max_chars=max_chars,
             truncated=window.truncated or chars_truncated,
-        )
-    )
-
-
-def project_saved_context(
-    record: SessionRecord,
-    *,
-    include_system: bool,
-    include_tool_results: bool,
-    limit: int,
-    max_chars: int,
-) -> ContextResponse:
-    """Render fallback Context through the canonical saved-tree projection."""
-    view = SessionTree.restore(
-        record.conversation_entries,
-        record.leaf_id,
-    ).project(ConversationProjection())
-    source_messages = list(view.provider_messages)
-    if include_system:
-        instructions = [
-            entry.message
-            for entry in view.active_entries
-            if entry.kind == "instruction" and entry.message is not None
-        ]
-        source_messages = [*instructions, *source_messages]
-    total_entries = len(view.active_entries)
-    if limit and len(source_messages) > limit:
-        source_messages = source_messages[-limit:]
-    projected = _project_messages(
-        source_messages,
-        include_system=include_system,
-        include_tool_results=include_tool_results,
-    )
-    bounded, retained_chars, chars_truncated = _bound_messages(
-        projected,
-        max_chars=max_chars,
-    )
-    return ContextResponse(
-        data=ContextData(
-            messages=bounded,
-            total_entries=total_entries,
-            retained_entries=min(total_entries, limit),
-            retained_chars=retained_chars,
-            max_chars=max_chars,
-            truncated=total_entries > limit or chars_truncated,
         )
     )
 

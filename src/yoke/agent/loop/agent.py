@@ -51,7 +51,8 @@ from yoke.agent.tools.context import (
     resolve_model_identity,
 )
 from yoke.agent.tools.registration import ToolLoadReport
-from yoke.ai.providers.base import Provider, fork_provider, start_provider_turn
+from yoke.ai.providers.base import Provider, fork_provider
+from yoke.ai.providers.plugin_adapter import provider_backend
 
 
 class RuntimeAgent:
@@ -60,7 +61,7 @@ class RuntimeAgent:
     supports_message_history = False
     supports_user_message = True
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - public runtime constructor used by SDK, HTTP, and tests
         self,
         provider: Provider,
         tools: Sequence[LocalTool],
@@ -193,11 +194,9 @@ class RuntimeAgent:
             if forked is not None:
                 with suppress(Exception):
                     forked.close()
-            if provider is not self.provider:
-                close_provider = getattr(provider, "close", None)
-                if callable(close_provider):
-                    with suppress(Exception):
-                        close_provider()
+            if provider_backend(provider) is not provider_backend(self.provider):
+                with suppress(Exception):
+                    provider.close()
             raise
 
     @property
@@ -246,24 +245,6 @@ class RuntimeAgent:
         """Clear the owned conversation state and keep runtime config."""
         self._context = None
         self._context_owned_for_run = False
-
-    def apply_tool_selection(
-        self, tools: Sequence[LocalTool], *, report: ToolLoadReport | None = None
-    ) -> None:
-        """Apply session tool selection and rebuild its registered instructions.
-
-        Callers pass the complete selection, including hidden runtime tools.
-        Factory-backed runtimes rebuild through their normal registration path.
-        Replace the report after registration and before installing its filtered
-        instructions, preserving the menu's existing instruction ordering.
-        """
-        if self._tool_factory is None:
-            self.tools = index_tools(tools)
-        else:
-            self.set_session_enabled_tools({tool.name for tool in tools})
-        if report is not None:
-            self.tool_report = report
-        self._install_session_filtered_tool_system_messages()
 
     def close(self) -> None:
         """Release tool resources owned by this runtime."""
@@ -498,7 +479,7 @@ class RuntimeAgent:
         )
 
     def _install_session_filtered_tool_system_messages(self) -> None:
-        report = getattr(self, "tool_report", None)
+        report = self.tool_report
         if report is None or report.system_messages is None:
             return
         active_ids = {
@@ -539,7 +520,7 @@ class RuntimeAgent:
             or not any(message.role == "user" for message in self._context.messages)
         ):
             raise ValueError("Continuation requires conversation history")
-        start_provider_turn(self.provider)
+        self.provider.start_turn()
         resolved_available_skills = list(
             available_skills if available_skills is not None else self.available_skills
         )

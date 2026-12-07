@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
-from fastapi import Depends
+from fastapi import APIRouter, Depends
 
 from yoke.http.auth import require_auth
-from yoke.http.models.command import CommandInfo
-from yoke.http.models.command import CommandListResponse
-
+from yoke.http.models.command import CommandInfo, CommandListResponse
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 

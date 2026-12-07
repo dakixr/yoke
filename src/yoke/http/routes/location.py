@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
-from fastapi import Depends
-from fastapi import Query
-from fastapi import Request
+from fastapi import APIRouter, Depends, Query, Request
 
 from yoke.http.auth import require_auth
-from yoke.http.models.location import LocationBrowseResponse
-from yoke.http.models.location import LocationResponse
-from yoke.http.models.location import RecentLocationsResponse
+from yoke.http.models.location import (
+    LocationBrowseResponse,
+    LocationResponse,
+    RecentLocationsResponse,
+)
 from yoke.http.services.location_service import LocationService
-
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 

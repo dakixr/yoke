@@ -313,7 +313,8 @@ Set an observer on the `Agent`, pass one to a single `prompt()` call, or pass on
 to `run_many()`. The older `on_event` callback still receives raw runtime events.
 
 Observers get a private copy of each event, so they cannot change results or
-each other's input. If an observer raises, Yoke logs the error and the run continues.
+each other's input. If copying or delivering an event fails, Yoke logs the
+error and continues the run.
 Observers hide argument values whose keys look like credentials, such as
 `accessToken` or `authToken`. Token counters such as `input_tokens` stay
 visible.
@@ -389,6 +390,9 @@ state = capture_agent_state(agent)
 payload = state.model_dump(mode="json")
 ```
 
+Capture the agent directly to preserve checkpoints and entry IDs. Passing
+`messages=` explicitly builds a new conversation from that transcript.
+
 ## Call a model without tools
 
 `complete()` sends one request with no agent loop and no tools.
@@ -405,7 +409,8 @@ print(result.output)
 ```
 
 `complete()` also takes `messages`, `images`, `image_urls` and `output_type`.
-It does not accept tools. Use `Agent` when the model needs to act.
+Its provider only needs to implement `complete(messages, tools)`. The caller
+owns the provider's lifetime. Use `Agent` when the model needs to act.
 
 ## Built-in tools
 
@@ -573,21 +578,56 @@ it. Remote processes need the variables forwarded explicitly.
 
 ## Custom providers
 
-A provider must implement `complete(messages, tools)`. Custom providers are
-plugins in `~/.yoke/providers/`. See
-[Configuration](configuration.md#custom-providers).
-
-These optional methods matter:
+Custom providers are plugins in `~/.yoke/providers/`. See
+[Configuration](configuration.md#custom-providers). A plugin's
+`register_provider(context)` may return any object with
+`complete(messages, tools)`. Yoke wraps it in a full `Provider` and resolves
+`complete` for each request so a plugin can replace its backend in
+`start_turn()`. Yoke calls these optional methods when the object has them:
 
 | Method | Why |
 | --- | --- |
 | `complete_with_cancel(messages, tools, *, cancel_requested)` | Lets Yoke cancel a request in flight. Without it Yoke calls `complete()`. |
 | `fork_for_turn()` | Returns an independent copy for a forked agent or an isolated turn. Without it Yoke logs a warning and shares the instance, which then must tolerate overlapping calls. |
+| `start_turn()`, `set_session_id(session_id)`, `close()` | Turn, session and lifecycle hooks. |
 
-Built-in providers subclass `yoke.ai.providers.base.BaseProvider`. A forked
-built-in provider shares an injected HTTP client and does not close it.
-`provider_identity(provider)` in the same module returns the `name`, `model` and
-`reasoning_effort` Yoke sees, with `unknown` for an unnamed provider.
+A wrapped plugin uses its registration name when saving a session.
+Usage records use the provider's current declared name, or `unknown` when the
+name is absent. The wrapper reads the selected model from `current_model_id()`
+or the current `config.model`. For image inputs, the selected model's
+`supports_image_inputs` flag takes precedence over the provider's current flag.
+Code that needs the plugin's own object reads it from the wrapper's
+`wrapped` attribute.
+
+A Codex plugin can expose hosted image generation by setting
+`supports_image_generation = True` and implementing `generate_image()`.
+Reference images also require `edit_image()`.
+
+A provider passed straight to `Agent(provider=...)` is not wrapped, so it must
+implement the whole `yoke.ai.providers.base.Provider` protocol; `Agent` raises
+`TypeError` for anything less. Subclass
+`ProviderDefaults` from the same module and implement `complete()`. It supplies
+defaults for the rest: no name, no model metadata, no image generation, and a
+`fork_for_turn()` that shares the instance. Override `current_model_id()`,
+`current_model_info()` and `current_reasoning_effort()` to describe the selected
+model, and `image_generation` to offer image tools.
+
+Built-in providers subclass `BaseProvider`. A forked built-in provider shares an
+injected HTTP client and does not close it. `provider_identity(provider)` in the
+same module returns the `name`, `model` and `reasoning_effort` Yoke sees, with
+`unknown` for an unnamed provider. It also accepts complete-only providers and
+returns `None` for unavailable model and reasoning metadata. A `BaseProvider`
+plugin can use its configured model without publishing a catalog. A plugin
+that delegates model selection to the service may leave `config.model` empty.
+To expose selectable models, implement `list_models()` on the provider or
+`list_provider_models(context)` in the plugin module. The inherited model
+switch updates `config.reasoning_effort` when the config exposes it.
+If a plugin uses the default model metadata methods, its module catalog
+provides the selected model's context window and image capability.
+
+An SDK fork keeps the workspace root resolved by its parent. If several agents
+use a plugin's shared backend, the final agent to close releases that backend.
+Each `run_many()` attempt still requires an independent backend.
 
 If a provider plugin's factory returns an instance that fails validation, Yoke
 closes that instance and reports the original error.

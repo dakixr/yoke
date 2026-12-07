@@ -1,7 +1,5 @@
 """Regression tests for dynamic tool instructions across runtime forks."""
 
-# ruff: noqa: S101
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -9,13 +7,11 @@ from pathlib import Path
 from yoke.agent.context import ContextManager
 from yoke.agent.loop import RuntimeAgent
 from yoke.agent.models import Message
-from yoke.agent.tools import ReadTool
-from yoke.agent.tools import ToolRegistrationContext
-from yoke.agent.tools import ToolRegistrationResult
-from yoke.ai.providers.base import Provider
+from yoke.agent.tools import ReadTool, ToolRegistrationContext, ToolRegistrationResult
+from yoke.ai.providers.base import ProviderDefaults
 
 
-class RecordingProvider(Provider):
+class RecordingProvider(ProviderDefaults):
     """Record the final provider payload."""
 
     supports_image_inputs = False

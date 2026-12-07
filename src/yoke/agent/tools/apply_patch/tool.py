@@ -4,22 +4,24 @@ from __future__ import annotations
 
 import os
 import tempfile
-from pathlib import Path
-from pathlib import PureWindowsPath
+from pathlib import Path, PureWindowsPath
+from typing import override
 
 from pydantic import Field
 
 from yoke.agent.tools.apply_patch.parser import PatchParser
-from yoke.agent.tools.apply_patch.types import AddChange
-from yoke.agent.tools.apply_patch.types import AddFileOp
-from yoke.agent.tools.apply_patch.types import ApplyPatchError
-from yoke.agent.tools.apply_patch.types import DeleteChange
-from yoke.agent.tools.apply_patch.types import DeleteFileOp
-from yoke.agent.tools.apply_patch.types import PatchChunk
-from yoke.agent.tools.apply_patch.types import PatchOperation
-from yoke.agent.tools.apply_patch.types import UpdateChange
-from yoke.agent.tools.apply_patch.types import UpdateFileOp
-from yoke.agent.tools.apply_patch.types import VerifiedChange
+from yoke.agent.tools.apply_patch.types import (
+    AddChange,
+    AddFileOp,
+    ApplyPatchError,
+    DeleteChange,
+    DeleteFileOp,
+    PatchChunk,
+    PatchOperation,
+    UpdateChange,
+    UpdateFileOp,
+    VerifiedChange,
+)
 
 from ..base import WorkspaceTool
 
@@ -37,6 +39,7 @@ class ApplyPatchTool(WorkspaceTool):
 
     input: str = Field(min_length=1)
 
+    @override
     def execute(self) -> dict[str, object]:
         """Parse, verify, and apply the patch atomically per file write."""
         try:
@@ -49,7 +52,7 @@ class ApplyPatchTool(WorkspaceTool):
                 stdout=stdout,
                 stderr="",
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - tool failures are returned to the model as error results
             return self._error(str(exc), stderr=str(exc))
 
     def _verify_changes(self, operations: list[PatchOperation]) -> list[VerifiedChange]:

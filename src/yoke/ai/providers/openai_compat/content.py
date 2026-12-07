@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Literal, NotRequired, TypedDict
 
 from yoke.agent.image_data import (
     local_image_to_data_url as _local_image_to_data_url,
 )
 from yoke.agent.message_sanitizer import normalize_tool_call_sequence
-from yoke.agent.models import Message
-from yoke.agent.models import MessageImageURLContentPart
-from yoke.agent.models import MessageLocalImageContentPart
-from yoke.agent.models import MessageTextContentPart
+from yoke.agent.models import (
+    Message,
+    MessageImageURLContentPart,
+    MessageLocalImageContentPart,
+    MessageTextContentPart,
+)
 
 
 def normalize_openai_request_messages(
@@ -27,6 +29,32 @@ def normalize_openai_request_messages(
 
 
 DEFAULT_IMAGE_DETAIL = "high"
+
+
+class ChatTextPart(TypedDict):
+    """A chat-completions ``text`` content part."""
+
+    type: Literal["text"]
+    text: str
+    cache_control: NotRequired[dict[str, object]]
+
+
+class ChatImageURL(TypedDict):
+    """The ``image_url`` field of a chat-completions image part."""
+
+    url: str
+    detail: str
+
+
+class ChatImagePart(TypedDict):
+    """A chat-completions ``image_url`` content part."""
+
+    type: Literal["image_url"]
+    image_url: ChatImageURL
+
+
+type ChatContentPart = ChatTextPart | ChatImagePart
+"""One chat-completions content part, discriminated by ``type``."""
 
 
 def serialize_message_for_openai(message: Message) -> dict[str, object]:
@@ -52,10 +80,10 @@ def _serialize_content(message: Message) -> object:
     content = message.content
     if not isinstance(content, list):
         return content
-    serialized: list[dict[str, Any]] = []
+    serialized: list[ChatContentPart] = []
     for part in content:
         if isinstance(part, MessageTextContentPart):
-            text_payload: dict[str, Any] = {"type": "text", "text": part.text}
+            text_payload: ChatTextPart = {"type": "text", "text": part.text}
             if part.cache_control is not None:
                 text_payload["cache_control"] = part.cache_control
             serialized.append(text_payload)
@@ -90,9 +118,9 @@ def _wrap_image_content(
     image_url: str,
     label: str | None,
     detail: str | None,
-) -> list[dict[str, Any]]:
+) -> list[ChatContentPart]:
     opening = "<image>" if label is None else f"<image name={label}>"
-    image_payload: dict[str, Any] = {
+    image_payload: ChatImagePart = {
         "type": "image_url",
         "image_url": {
             "url": image_url,
@@ -108,7 +136,7 @@ def _wrap_image_content(
 
 def _missing_local_image_content(
     part: MessageLocalImageContentPart,
-) -> dict[str, str]:
+) -> ChatTextPart:
     path = Path(part.path).expanduser().resolve()
     return {
         "type": "text",

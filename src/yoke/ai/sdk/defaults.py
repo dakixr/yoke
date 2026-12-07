@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from yoke.ai.sdk.types import AgentTool
-from yoke.ai.sdk.types import RunConfig
+from yoke.ai.sdk.types import AgentTool, RunConfig
 
 DEFAULT_CODING_AGENT_PROMPT = (
     "You are a focused coding agent. Inspect the workspace, make minimal "

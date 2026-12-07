@@ -203,15 +203,13 @@ model. Resuming a conversation does not rewrite old tool results.
 
 ## Breaking migration
 
-The old tool names are not advertised and do not work as aliases, in native
-Yoke or on MCP. Update allowlists, callers and generated requests:
+Use `command_exec` and `python_exec` to launch processes, `process_input` with
+nonempty `chars` to send input, and `process_read` with a `sessions` list to
+poll. Use these names in both native and MCP allowlists and callers. Update
+request and result fields as follows:
 
 | Old interface | Replacement |
 | --- | --- |
-| `exec_command` | `command_exec` |
-| `exec_python` | `python_exec` |
-| `write_stdin` or `process_io` with input | `process_input` with non-empty `chars` |
-| Polling with empty input through `write_stdin` or `process_io` | `process_read` with a `sessions` list |
 | `yield_time_ms` or `wait_ms` on execution | `mode` on launch, then `process_read` with `wait_ms` |
 | `next_cursor` from the old MCP reader | `cursor` on each process item |
 | Structured cursor fields such as `after_seq` and `offset` | The opaque `cursor` string, copied with its `session_id` |

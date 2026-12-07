@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
-from contextlib import suppress
-from contextlib import AbstractContextManager
-from dataclasses import dataclass, field
 import os
-from pathlib import Path
+import sys
 import tempfile
+from collections.abc import Generator
+from contextlib import AbstractContextManager, contextmanager, suppress
+from dataclasses import dataclass, field
+from pathlib import Path
 from threading import Lock
 from weakref import WeakValueDictionary
 
@@ -25,6 +24,11 @@ class _WindowsReaders:
 
 _windows_readers: WeakValueDictionary[str, _WindowsReaders] = WeakValueDictionary()
 _windows_readers_lock = Lock()
+
+if sys.platform == "win32":
+    _O_BINARY = os.O_BINARY
+else:
+    _O_BINARY = 0
 
 
 def atomic_write_text(path: Path, payload: str, *, fsync: bool = False) -> None:
@@ -50,14 +54,12 @@ def atomic_write_text(path: Path, payload: str, *, fsync: bool = False) -> None:
                 os.fsync(handle.fileno())
         temporary.replace(path)
     finally:
-        try:
+        with suppress(OSError):
             temporary.unlink()
-        except OSError:
-            pass
 
 
 @contextmanager
-def exclusive_file_lock(path: Path) -> Iterator[None]:
+def exclusive_file_lock(path: Path) -> Generator[None]:
     """Hold a file lock across threads and processes, closing it on every exit."""
     with file_lock(path):
         yield
@@ -66,7 +68,7 @@ def exclusive_file_lock(path: Path) -> Iterator[None]:
 @contextmanager
 def file_lock(
     path: Path, *, shared: bool = False, blocking: bool = True
-) -> Iterator[None]:
+) -> Generator[None]:
     """Hold a process-safe lease, optionally failing instead of waiting.
 
     Windows readers in one process share a reference-counted lease; different
@@ -82,7 +84,7 @@ def file_lock(
 
 
 @contextmanager
-def _windows_shared_file_lock(path: Path, *, blocking: bool) -> Iterator[None]:
+def _windows_shared_file_lock(path: Path, *, blocking: bool) -> Generator[None]:
     """Retain the native lock through the last nested or cross-thread reader."""
     key = os.path.normcase(str(path.absolute()))
     with _windows_readers_lock:
@@ -113,8 +115,8 @@ def _windows_shared_file_lock(path: Path, *, blocking: bool) -> Iterator[None]:
 @contextmanager
 def _descriptor_file_lock(
     path: Path, *, shared: bool, blocking: bool
-) -> Iterator[None]:
-    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_BINARY", 0)
+) -> Generator[None]:
+    flags = os.O_CREAT | os.O_RDWR | _O_BINARY
     descriptor = os.open(path, flags, 0o600)
     locked = False
     try:

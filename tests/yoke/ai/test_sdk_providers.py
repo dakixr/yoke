@@ -1,17 +1,14 @@
-# ruff: noqa: D100, D103, S101
-
 from __future__ import annotations
+
+from typing import cast
 
 import httpx
 import pytest
 
-from yoke.ai.providers.model_selection import UnknownModelError
-from typing import cast
-
 from yoke.agent.models import Message
 from yoke.ai import build_builtin_provider
-from yoke.ai.providers import OpenAICompatibleConfig
-from yoke.ai.providers import OpenAICompatibleProvider
+from yoke.ai.providers import OpenAICompatibleConfig, OpenAICompatibleProvider
+from yoke.ai.providers.model_selection import UnknownModelError
 from yoke.ai.providers.openai_compat.client import LazyHttpClient
 from yoke.ai.providers.zai import ZAIProvider
 

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
 import logging
 import threading
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 
 from yoke.agent_runs.protocol import RegistrationError
 
@@ -79,7 +79,7 @@ class Revocations:
                     continue
                 try:
                     retry.revoke()
-                except Exception:
+                except Exception:  # noqa: BLE001 - reclamation retries any failure with backoff
                     retry.attempts += 1
                     exhausted = retry.attempts >= self._max_attempts
                     logger.warning(

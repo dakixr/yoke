@@ -1,14 +1,14 @@
 from __future__ import annotations
-from tests.yoke.http.fake_session_agent import FakeSessionAgent
 
-# ruff: noqa: D100,D101,D102,D103,S101
 import time
 from collections import defaultdict
 from pathlib import Path
 from threading import Event, Lock
+from typing import override
 
 from fastapi.testclient import TestClient
 
+from tests.yoke.http.fake_session_agent import FakeSessionAgent
 from yoke.agent.loop import AgentResult
 from yoke.agent.models import Message
 from yoke.agent.session_tree import ConversationProjection, SessionTree
@@ -62,6 +62,7 @@ class FakeAgent(FakeSessionAgent):
         self.record = record.model_copy(deep=True)
         self.controller = controller
 
+    @override
     def run(
         self,
         prompt: str,

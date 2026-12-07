@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Event
 
 import pytest
@@ -34,10 +34,12 @@ def test_file_lock_closes_descriptor_and_preserves_error(
     monkeypatch.setattr(_file_io, "_lock_descriptor", acquire)
     monkeypatch.setattr(_file_io, "_unlock_descriptor", release)
 
-    with pytest.raises(OSError) as caught:
-        with _file_io.exclusive_file_lock(tmp_path / "test.lock"):
-            if failure_stage == "body":
-                raise failure
+    with (
+        pytest.raises(OSError) as caught,
+        _file_io.exclusive_file_lock(tmp_path / "test.lock"),
+    ):
+        if failure_stage == "body":
+            raise failure
 
     assert caught.value is failure
     assert len(acquired) == 1
@@ -61,14 +63,18 @@ def test_windows_reader_group_excludes_writers_until_last_cross_thread_reader(tm
             with _file_io._windows_shared_file_lock(path, blocking=False):
                 future = executor.submit(second_reader)
                 assert entered.wait(2)
-                with pytest.raises(OSError):
-                    with _file_io.file_lock(path, blocking=False):
-                        pytest.fail("writer entered while readers held the lease")
-            with pytest.raises(OSError):
-                with _file_io.file_lock(path, blocking=False):
-                    pytest.fail(
-                        "first reader incorrectly released the second reader's lease"
-                    )
+                with (
+                    pytest.raises(OSError),
+                    _file_io.file_lock(path, blocking=False),
+                ):
+                    pytest.fail("writer entered while readers held the lease")
+            with (
+                pytest.raises(OSError),
+                _file_io.file_lock(path, blocking=False),
+            ):
+                pytest.fail(
+                    "first reader incorrectly released the second reader's lease"
+                )
         finally:
             release.set()
         future.result(timeout=3)

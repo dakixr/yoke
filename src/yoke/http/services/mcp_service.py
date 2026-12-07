@@ -4,19 +4,20 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
+from yoke._json import is_json_dict, is_json_list, is_mapping
 from yoke.http.errors import ApiError, session_not_found
 from yoke.http.models.common import LocationInfo
 from yoke.http.models.mcp import McpListResponse, McpServerInfo, McpToolInfo
+from yoke.http.runtime.registry import SessionRuntimeRegistry
 from yoke.http.services.event_broker import EventService
 from yoke.http.services.redaction import redact_public_value
-from yoke.http.runtime.registry import SessionRuntimeRegistry
 from yoke.session import SessionStore
 from yoke.session.workspace import require_session_workspace, workspace_lease
 
 if TYPE_CHECKING:
-    from yoke.mcp.config import McpSessionPolicy
+    from yoke.mcp.config import McpServerConfig, McpSessionPolicy
 
 
 class McpService:
@@ -95,7 +96,7 @@ class McpService:
                                     }
                                     for tool in manager.list_configured_tools(server)
                                 ]
-                            except Exception as exc:
+                            except Exception as exc:  # noqa: BLE001 - one server's tool listing failure is reported on that server's entry
                                 entry.update(status="error", error=str(exc), tools=[])
                             servers.append(entry)
                         payload = {"servers": servers}
@@ -103,14 +104,12 @@ class McpService:
                         payload = manager.inspect(include_schemas=True)
                 finally:
                     manager.close()
-                servers = payload.get("servers") if isinstance(payload, dict) else None
-                if isinstance(servers, list):
+                servers = payload.get("servers") if is_mapping(payload) else None
+                if is_json_list(servers):
                     for item in servers:
-                        if not isinstance(item, dict):
-                            continue
-                        name = item.get("name")
-                        if isinstance(name, str):
-                            inspected[name] = cast(dict[str, object], item)
+                        name = item.get("name") if is_json_dict(item) else None
+                        if is_json_dict(item) and isinstance(name, str):
+                            inspected[name] = item
             data = [
                 self._server_info(
                     server,
@@ -207,7 +206,13 @@ class McpService:
         runtime = self.runtimes.get_if_loaded(session_id)
         return runtime.mcp_session_policy() if runtime is not None else None
 
-    def _server_info(self, server, *, root: Path, inspection) -> McpServerInfo:  # noqa: ANN001
+    def _server_info(
+        self,
+        server: McpServerConfig,
+        *,
+        root: Path,
+        inspection: dict[str, object] | None,
+    ) -> McpServerInfo:
         source_path = server.source_path
         global_path = (self.home / ".yoke" / "mcp.json").resolve()
         repo_path = (root / ".yoke" / "mcp.json").resolve()
@@ -228,26 +233,20 @@ class McpService:
             error_value = redact_public_value(inspection.get("error"))
             error = error_value if isinstance(error_value, str) else None
             tool_values = inspection.get("tools")
-            if isinstance(tool_values, list):
+            if is_json_list(tool_values):
                 for tool in tool_values:
-                    if not isinstance(tool, dict) or not isinstance(
-                        tool.get("name"), str
-                    ):
+                    name = tool.get("name") if is_mapping(tool) else None
+                    if not is_mapping(tool) or not isinstance(name, str):
                         continue
+                    description = tool.get("description")
                     schema = redact_public_value(tool.get("input_schema"))
                     tools.append(
                         McpToolInfo(
-                            name=cast(str, tool["name"]),
+                            name=name,
                             description=(
-                                cast(str, tool["description"])
-                                if isinstance(tool.get("description"), str)
-                                else None
+                                description if isinstance(description, str) else None
                             ),
-                            input_schema=(
-                                cast(dict[str, object], schema)
-                                if isinstance(schema, dict)
-                                else None
-                            ),
+                            input_schema=schema if is_json_dict(schema) else None,
                         )
                     )
             truncated = bool(inspection.get("truncated", False))

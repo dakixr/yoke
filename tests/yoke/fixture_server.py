@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import socket
 from threading import Event
+from typing import override
 
 import uvicorn
 
@@ -23,6 +24,7 @@ class FixtureServer(uvicorn.Server):
         self._loop: asyncio.AbstractEventLoop | None = None
         self._exit = asyncio.Event()
 
+    @override
     def run(self, sockets: list[socket.socket] | None = None) -> None:
         try:
             super().run(sockets=sockets)
@@ -30,6 +32,7 @@ class FixtureServer(uvicorn.Server):
             self.error = exc
             self.ready.set()
 
+    @override
     async def main_loop(self) -> None:
         self._loop = asyncio.get_running_loop()
         self.ready.set()
@@ -41,6 +44,7 @@ class FixtureServer(uvicorn.Server):
         if self._loop is not None:
             self._loop.call_soon_threadsafe(self._exit.set)
 
+    @override
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         for listener in self.servers:
             listener.close()

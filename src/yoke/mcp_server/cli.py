@@ -9,15 +9,17 @@ from pathlib import Path
 
 import uvicorn
 
-from yoke.mcp_server.config import MCPServerConfig
-from yoke.mcp_server.config import MAX_SAFE_REMOTE_WAIT_MS
-from yoke.mcp_server.config import env_bool
-from yoke.mcp_server.config import env_hosts
-from yoke.mcp_server.config import env_int
-from yoke.mcp_server.config import env_paths
-from yoke.mcp_server.config import load_login_shell_environment
-from yoke.mcp_server.server import create_service
+from yoke.mcp_server.config import (
+    MAX_SAFE_REMOTE_WAIT_MS,
+    MCPServerConfig,
+    env_bool,
+    env_hosts,
+    env_int,
+    env_paths,
+    load_login_shell_environment,
+)
 from yoke.mcp_server.diagnostics import configure_logging
+from yoke.mcp_server.server import create_service
 
 
 def main() -> None:

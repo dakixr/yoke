@@ -6,7 +6,7 @@ Work outside a daemon client scope leaves this unset and keeps the process envir
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -36,7 +36,7 @@ def environment_values() -> Mapping[str, str]:
 
 
 @contextmanager
-def execution_environment(value: ExecutionEnvironment | None) -> Iterator[None]:
+def execution_environment(value: ExecutionEnvironment | None) -> Generator[None]:
     """Bind provider resolution during construction, forks and model switches."""
     token = _CURRENT.set(value)
     try:
@@ -62,7 +62,7 @@ _REDACTOR: ContextVar[Callable[[object], object] | None] = ContextVar(
 
 
 @contextmanager
-def observation_redaction(redact: Callable[[object], object]) -> Iterator[None]:
+def observation_redaction(redact: Callable[[object], object]) -> Generator[None]:
     """Bind output sanitation without changing provider-bound values."""
     token = _REDACTOR.set(redact)
     try:

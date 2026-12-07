@@ -3,26 +3,24 @@
 from __future__ import annotations
 
 import logging
-
 import sys
 from pathlib import Path
-from typing import Annotated
-from typing import cast
+from typing import Annotated, cast
 
 import typer
 from rich.table import Table
 from rich.text import Text
 
 from yoke.cli.bootstrap.types import ToolLoadReport
-from yoke.cli.config import build_tool_report
-from yoke.cli.config import format_tool_discovery_message
-from yoke.cli.render import OutputStream
-from yoke.cli.render import build_console
-from yoke.cli.tools.policy import load_config_file
-from yoke.cli.tools.policy import PiConfig
-from yoke.cli.tools.policy import ToolPolicy
-from yoke.cli.tools.policy import known_builtin_capability_ids
-from yoke.cli.tools.policy import update_config_file
+from yoke.cli.config import build_tool_report, format_tool_discovery_message
+from yoke.cli.render import OutputStream, build_console
+from yoke.cli.tools.policy import (
+    PiConfig,
+    ToolPolicy,
+    known_builtin_capability_ids,
+    load_config_file,
+    update_config_file,
+)
 
 DEFAULT_ROOT = Path.cwd().absolute()
 
@@ -51,10 +49,7 @@ def print_tool_inventory_table(stream: OutputStream, report: ToolLoadReport) -> 
     )
     for entry in all_entries:
         source = "builtin" if entry.source_path is None else str(entry.source_path)
-        if entry.tool.name in active_names:
-            status = "active"
-        else:
-            status = "disabled"
+        status = "active" if entry.tool.name in active_names else "disabled"
         status_text = Text(status, style="green" if status == "active" else "red")
         table.add_row(
             entry.tool.name,
@@ -196,7 +191,7 @@ def _validate_capability_id(name: str) -> None:
 def _validate_tool_name(name: str, *, root: Path) -> None:
     try:
         report = build_tool_report(root=root)
-    except Exception:
+    except Exception:  # noqa: BLE001 - validation is best-effort; discovery failures must not block writing the policy
         logger.warning(
             "Could not discover tools while validating %s", name, exc_info=True
         )

@@ -64,29 +64,32 @@ class LifecycleEvent(StrEnum):
 
 def next_phase(current: DaemonPhase, event: LifecycleEvent) -> DaemonPhase:
     """Apply one event; stop overrides restart and exit is terminal."""
-    if not isinstance(current, Exiting):
-        match event:
-            case LifecycleEvent.RESTART:
-                return (
-                    current
-                    if isinstance(current, Draining)
-                    else Draining(PendingExit.RESTART)
-                )
-            case LifecycleEvent.STOP:
-                return Draining(PendingExit.STOP)
-            case LifecycleEvent.CANCEL:
-                return Serving()
-            case LifecycleEvent.EXIT_IDLE if isinstance(current, Serving):
-                return Exiting("idle")
-            case LifecycleEvent.EXIT_RESTART if (
-                isinstance(current, Serving) or current.pending == PendingExit.RESTART
-            ):
-                return Exiting("restart")
-            case LifecycleEvent.EXIT_STOP:
-                return Exiting("stop")
-            case LifecycleEvent.EXIT_SIGNAL:
-                return Exiting("signal")
-    raise IllegalTransition(f"{current!r} + {event.value}")
+    illegal = IllegalTransition(f"{current!r} + {event.value}")
+    if isinstance(current, Exiting):
+        raise illegal
+    match event:
+        case LifecycleEvent.RESTART:
+            return (
+                current
+                if isinstance(current, Draining)
+                else Draining(PendingExit.RESTART)
+            )
+        case LifecycleEvent.STOP:
+            return Draining(PendingExit.STOP)
+        case LifecycleEvent.CANCEL:
+            return Serving()
+        case LifecycleEvent.EXIT_IDLE if isinstance(current, Serving):
+            return Exiting("idle")
+        case LifecycleEvent.EXIT_RESTART if (
+            isinstance(current, Serving) or current.pending == PendingExit.RESTART
+        ):
+            return Exiting("restart")
+        case LifecycleEvent.EXIT_STOP:
+            return Exiting("stop")
+        case LifecycleEvent.EXIT_SIGNAL:
+            return Exiting("signal")
+        case _:
+            raise illegal
 
 
 def phase_name(phase: DaemonPhase) -> Literal["serving", "draining", "exiting"]:

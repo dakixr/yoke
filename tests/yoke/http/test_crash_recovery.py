@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from tests.yoke.loop.test_runtime_request_differential import EchoTool, _calls
 from yoke.agent.interruptions import INTERRUPTED_RESPONSE_NOTE
 from yoke.agent.loop import RuntimeAgent
-from yoke.ai.providers.base import ProviderError
+from yoke.ai.providers.base import ProviderDefaults, ProviderError
 from yoke.http.app import HttpAppSettings, create_app
 from yoke.http.models.prompt import PromptAdmissionRequest, PromptInput
 from yoke.http.runtime.turns import TurnExecution
@@ -22,7 +22,7 @@ from yoke.session.admissions import INPUT_ID_METADATA_KEY
 def test_checkpointed_turn_recovers_once_without_provider_replay(tmp_path):
     calls = []
 
-    class Provider:
+    class Provider(ProviderDefaults):
         supports_image_inputs = False
 
         def complete(self, messages, tools):

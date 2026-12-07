@@ -3,24 +3,37 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from yoke.cli.interactive.common import format_context_usage_text
-from yoke.cli.interactive.common import parse_context_usage_details
+
+from yoke.agent.activity import activity_status_for_event
+from yoke.cli.interactive.common import (
+    format_context_usage_text,
+    parse_context_usage_details,
+)
 from yoke.cli.interactive.toolbar import (
     format_bottom_toolbar as format_bottom_toolbar,
 )
-from yoke.cli.render import format_compaction_note
-from yoke.cli.render import format_tool_preview
-from yoke.cli.render import format_tool_result_error
-from yoke.cli.render.provider_events import format_provider_event
-from yoke.cli.render.provider_events import is_provider_event
-from yoke.cli.render.provider_events import provider_status_for_event
-from yoke.agent.activity import activity_status_for_event
+from yoke.cli.render.status import (
+    CommentaryEvent,
+    CompactionEndEvent,
+    CompactionNoteEvent,
+    CompactionStartEvent,
+    ContextUsageEvent,
+    ProviderWarningEvent,
+    StatusOnlyEvent,
+    ToolEndEvent,
+    ToolStartEvent,
+    parse_render_event,
+)
+
+_RECORDED_TOOL_EVENTS = frozenset(
+    {"tool_execution_start", "tool_execution_output_delta", "tool_execution_end"}
+)
 
 
 class PromptToolkitLiveRenderer:
     """Renderer for prompt-toolkit interactive sessions."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - keyword constructor that the prompt app and renderer tests build directly
         self,
         *,
         begin_tool_block: Callable[[], None],
@@ -51,7 +64,7 @@ class PromptToolkitLiveRenderer:
         self._set_context_usage = set_context_usage
         self._set_context_details = set_context_details
         self._set_turn_tokens = set_turn_tokens
-        self._increment_tool_count = increment_tool_count
+        self._increment_tool_count = increment_tool_count or (lambda: None)
         self._emit_turn_summary = emit_turn_summary
         self._record_tool_event = record_tool_event
         self._tool_divider_emitted = False
@@ -60,6 +73,11 @@ class PromptToolkitLiveRenderer:
         self._turn_output_tokens: int | None = None
         self._turn_reasoning_tokens: int | None = None
         self._status_text = ""
+
+    def emit_turn_summary(self, summary: dict[str, object]) -> None:
+        """Forward a finished turn's summary when the host renders one."""
+        if self._emit_turn_summary is not None:
+            self._emit_turn_summary(summary)
 
     def __enter__(self) -> PromptToolkitLiveRenderer:
         """Enter the renderer context."""
@@ -75,7 +93,7 @@ class PromptToolkitLiveRenderer:
         """Exit the renderer context."""
         self._tool_divider_emitted = False
         self._set_status_text("")
-        return None
+        return
 
     def _ensure_tool_block(self) -> None:
         """Emit the tool-call divider once for the current turn."""
@@ -84,82 +102,49 @@ class PromptToolkitLiveRenderer:
         self._begin_tool_block()
         self._tool_divider_emitted = True
 
-    def handle_event(self, event: str, payload: dict[str, object]) -> None:  # noqa: C901
+    def handle_event(self, event: str, payload: dict[str, object]) -> None:
         """Handle one runtime event."""
-        self._record_tool_event_if_needed(event, payload)
-        if is_provider_event(event):
-            self._emit_warning(format_provider_event(event, payload))
-            self._set_status_text(provider_status_for_event(event))
+        if event in _RECORDED_TOOL_EVENTS and self._record_tool_event is not None:
+            self._record_tool_event(event, payload)
+        parsed = parse_render_event(event, payload)
+        if parsed is None:
             return
-        if event == "compaction_summary_start":
-            tokens = payload.get("estimated_input_tokens", "?")
-            self._ensure_tool_block()
-            self._emit_tool_output(
-                f"compact: summarizing {tokens} input tokens\u2026", False
-            )
-            self._set_status_from_event(event, payload)
-            return
-        if event == "compaction_summary_end":
-            ok = payload.get("ok", False)
-            duration = payload.get("duration_seconds", "?")
-            if ok:
-                chars = payload.get("response_chars", "?")
-                self._emit_tool_output(
-                    f"compact: \u2713 {duration}s ({chars} chars)",
-                    False,
-                )
-            else:
-                error = payload.get("error", "unknown")
-                self._emit_tool_output(
-                    f"compact: \u2717 failed after {duration}s ({error})", True
-                )
-            self._set_status_from_event(event, payload)
-            return
-        if event == "context_usage":
-            if self._set_context_usage is not None:
-                self._set_context_usage(format_context_usage_text(payload))
-            if self._set_context_details is not None:
-                self._set_context_details(parse_context_usage_details(payload))
-            self._capture_turn_tokens(payload)
-            return
-        if event == "context_compaction":
-            self._emit_notice(format_compaction_note(payload))
-            self._set_status_from_event(event, payload)
-            return
-        if event == "model_start":
-            self._set_status_from_event(event, payload)
-            return
-        if event == "model_end":
-            self._set_status_from_event(event, payload)
-            return
-        if event == "assistant_message":
-            if payload.get("phase") == "commentary":
-                self._ensure_tool_block()
-                content = payload.get("content")
-                if isinstance(content, str) and content.strip():
-                    self._emit_commentary(content.strip())
-                self._set_status_from_event(event, payload)
-            return
-        if event == "tool_execution_start":
-            self._ensure_tool_block()
-            tool_name = payload.get("tool_name", "tool")
-            tool_arguments = payload.get("tool_arguments")
-            self._emit_tool_output(
-                format_tool_preview(str(tool_name), tool_arguments), False
-            )
-            if self._increment_tool_count is not None:
-                self._increment_tool_count()
-            self._set_status_from_event(event, payload)
-            return
-        if event == "tool_execution_end":
-            if not payload.get("ok", False):
-                self._emit_tool_output(
-                    format_tool_result_error(payload) or "The tool returned an error.",
-                    True,
-                )
-                self._set_status_from_event(event, payload)
+        match parsed:
+            case ProviderWarningEvent(message=message, status=status):
+                self._emit_warning(message)
+                self._set_status_text(status)
                 return
-            self._set_status_from_event(event, payload)
+            case ContextUsageEvent(payload=usage_payload):
+                self._handle_context_usage(usage_payload)
+                return
+            case CompactionStartEvent():
+                self._ensure_tool_block()
+                self._emit_tool_output(f"compact: {parsed.summary_text}", False)
+            case CompactionEndEvent():
+                self._emit_tool_output(parsed.format_line(compact=True), not parsed.ok)
+            case CompactionNoteEvent(note=note):
+                self._emit_notice(note)
+            case StatusOnlyEvent():
+                pass
+            case CommentaryEvent(text=text):
+                self._ensure_tool_block()
+                if text is not None:
+                    self._emit_commentary(text)
+            case ToolStartEvent(preview=preview):
+                self._ensure_tool_block()
+                self._emit_tool_output(preview, False)
+                self._increment_tool_count()
+            case ToolEndEvent(error=error):
+                if error is not None:
+                    self._emit_tool_output(error, True)
+        self._set_status_from_event(event, payload)
+
+    def _handle_context_usage(self, payload: dict[str, object]) -> None:
+        if self._set_context_usage is not None:
+            self._set_context_usage(format_context_usage_text(payload))
+        if self._set_context_details is not None:
+            self._set_context_details(parse_context_usage_details(payload))
+        self._capture_turn_tokens(payload)
 
     def _capture_turn_tokens(self, payload: dict[str, object]) -> None:
         """Extract per-turn token counts from a usage payload."""
@@ -183,9 +168,8 @@ class PromptToolkitLiveRenderer:
 
     def print_agent_output(self, text: str) -> None:
         """Emit assistant output."""
-        if self._turn_has_tool_output:
-            if self._emit_tool_response_divider is not None:
-                self._emit_tool_response_divider()
+        if self._turn_has_tool_output and self._emit_tool_response_divider is not None:
+            self._emit_tool_response_divider()
         self._emit_agent(text)
         self._turn_has_tool_output = False
 
@@ -211,17 +195,3 @@ class PromptToolkitLiveRenderer:
         )
         if status is not None:
             self._set_status_text(status)
-
-    def _record_tool_event_if_needed(
-        self,
-        event: str,
-        payload: dict[str, object],
-    ) -> None:
-        if event not in {
-            "tool_execution_start",
-            "tool_execution_output_delta",
-            "tool_execution_end",
-        }:
-            return
-        if self._record_tool_event is not None:
-            self._record_tool_event(event, payload)

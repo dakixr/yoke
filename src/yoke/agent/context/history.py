@@ -112,7 +112,7 @@ def append_tool_result(
         tool_call_id=tool_call_id,
         content=json.dumps(result, ensure_ascii=False, separators=(",", ":")),
     )
-    message._provider_result_projection = provider_result_projection
+    message.set_provider_result_projection(provider_result_projection)
     metadata = message_entry_metadata(message)
     if provider_result_projection is not None:
         metadata["provider_result_projection"] = provider_result_projection

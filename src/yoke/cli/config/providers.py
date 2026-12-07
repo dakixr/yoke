@@ -6,7 +6,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from yoke.environment import environment_values
 from yoke.ai.providers.base import ModelCatalogProvider, Provider, ProviderModelInfo
 from yoke.ai.providers.credentials import provider_environment
 from yoke.ai.providers.plugins import (
@@ -29,6 +28,7 @@ from yoke.cli.providers.selection import (
     parse_cli_model_ref,
     resolve_cli_reasoning_effort,
 )
+from yoke.environment import environment_values
 
 if TYPE_CHECKING:
     from yoke.cli.config.runtime import CLIArgs

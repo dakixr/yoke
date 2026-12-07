@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from pydantic import BaseModel, Field, field_validator
 
 from yoke.agent.models import Message, MessagePhase, Role, ToolCall
 from yoke.ai.providers.base import ProviderModelInfo
+
+if TYPE_CHECKING:
+    from yoke.ai.providers.plugins import ProviderPluginContext
+    from yoke.ai.providers.zai.provider import ZAIProvider
 
 PROVIDER_NAME = "zai"
 THINKING_LEVELS = ("none", "thinking")
@@ -30,12 +36,12 @@ MODEL_CATALOG = (
 )
 
 
-def list_provider_models(context):
+def list_provider_models(context: object) -> list[ProviderModelInfo]:
     del context
     return [model.model_copy(deep=True) for model in MODEL_CATALOG]
 
 
-def register_provider(context):
+def register_provider(context: ProviderPluginContext) -> ZAIProvider:
     env = context.env or {}
     api_key = env.get("ZAI_API_KEY", "")
     if not api_key:

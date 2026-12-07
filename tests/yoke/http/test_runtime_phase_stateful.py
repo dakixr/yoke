@@ -6,10 +6,12 @@ import asyncio
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
+from typing import override
 from uuid import uuid4
 
 import pytest
-from hypothesis import settings, strategies as st
+from hypothesis import settings
+from hypothesis import strategies as st
 from hypothesis.stateful import (
     RuleBasedStateMachine,
     invariant,
@@ -38,6 +40,7 @@ class ScriptedAgent(FakeSessionAgent):
         super().__init__(record)
         self.script = script
 
+    @override
     def run(self, prompt, *, user_message=None, **kwargs):
         self.script.started.set()
         assert self.script.release.wait(2)
@@ -194,6 +197,7 @@ def test_generated_runtime_histories(tmp_path: Path):
             if self.runtime.pending_inputs.queue("owned").items:
                 assert activity.phase.hold is not None
 
+        @override
         def teardown(self):
             self.script.release.set()
             self.run(self.registry.close())

@@ -78,12 +78,15 @@ class InputLifecycle:
         prior = snapshot.records.get(record.id)
         previous = prior.phase if prior else None
         target = next_phase(previous, event, target)
-        if isinstance(target, (Promoted, Running)) and not replacing:
-            if any(
+        if (
+            isinstance(target, (Promoted, Running))
+            and not replacing
+            and any(
                 item.id != record.id and isinstance(item.phase, (Promoted, Running))
                 for item in snapshot.records.values()
-            ):
-                raise IllegalTransition("Another input already owns this session")
+            )
+        ):
+            raise IllegalTransition("Another input already owns this session")
         record.phase = target
         if isinstance(target, (Promoted, Running)):
             record.promoted_seq = target.promoted_seq

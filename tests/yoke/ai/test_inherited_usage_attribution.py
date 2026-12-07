@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import override
 
 import pytest
 
+from tests.yoke.ai.test_usage_attribution import UsageProvider, read_records
 from yoke.ai.providers.usage_attribution import attribute_subprocess_environment
 from yoke.ai.providers.usage_context import usage_metric_context
 from yoke.ai.sdk import Agent, BatchTask, RunConfig, complete, run_many
-from tests.yoke.ai.test_usage_attribution import UsageProvider, read_records
 
 
 def test_agent_snapshots_lineage_and_fork_preserves_it(
@@ -108,6 +109,7 @@ def test_attribution_does_not_change_provider_requests(
     requests: list[object] = []
 
     class RecordingProvider(UsageProvider):
+        @override
         def complete(
             self, messages: list[Message], tools: list[dict[str, object]]
         ) -> Message:

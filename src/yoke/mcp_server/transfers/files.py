@@ -11,8 +11,9 @@ import socket
 import tempfile
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import BinaryIO
 from urllib.parse import urlsplit
 
 import httpx
@@ -57,6 +58,21 @@ class ExportFile(Request):
     expected_sha256: str | None = None
 
 
+@dataclass(slots=True)
+class _ActiveUpload:
+    temporary: Path
+    target: Path
+    expires: float
+    expected_sha256: str | None
+
+
+@dataclass(slots=True)
+class _FinishedUpload:
+    result: dict[str, object]
+    expires: float
+    fingerprint: str
+
+
 def digest(path: Path) -> str:
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
@@ -66,8 +82,8 @@ class FileTransfers:
     def __init__(self, root: Path) -> None:
         self.root = root
         self._lock = threading.Lock()
-        self._uploads: dict[str, tuple[Path, Path, float, str | None]] = {}
-        self._finished: dict[str, tuple[dict[str, Any], float, str]] = {}
+        self._uploads: dict[str, _ActiveUpload] = {}
+        self._finished: dict[str, _FinishedUpload] = {}
 
     def path(self, value: str) -> Path:
         path = Path(value).expanduser()
@@ -77,155 +93,149 @@ class FileTransfers:
         if expected is None:
             os.link(temporary, destination)
             temporary.unlink()
-        else:
-            if destination.is_symlink() or digest(destination) != expected.lower():
-                raise ValueError("Destination changed; expected hash does not match")
-            os.replace(temporary, destination)
+            return
+        if destination.is_symlink() or digest(destination) != expected.lower():
+            raise ValueError("Destination changed; expected hash does not match")
+        os.replace(temporary, destination)
 
-    def write(self, request: WriteBinary) -> dict[str, Any]:
+    def write(self, request: WriteBinary) -> dict[str, object]:
         data = base64.b64decode(request.data_base64, validate=True)
         if len(data) > MAX_CHUNK or request.offset + len(data) > MAX_FILE:
             raise ValueError("Transfer exceeds chunk or file size limit")
         destination = self.path(request.path)
+        fingerprint = hashlib.sha256(
+            request.model_dump_json(exclude={"transfer_id"}).encode()
+        ).hexdigest()
         with self._lock:
             self._prune()
-            transfer = request.transfer_id
-            fingerprint = hashlib.sha256(
-                request.model_dump_json(exclude={"transfer_id"}).encode()
-            ).hexdigest()
-            if transfer in self._finished:
-                result, _, previous = self._finished[transfer]
-                if fingerprint != previous:
-                    raise ValueError(
-                        "Completed transfer retry must match its final request"
-                    )
-                return result
-            if transfer is None:
-                if request.offset != 0:
-                    raise ValueError("New transfer must start at offset zero")
-                if len(self._uploads) >= 8:
-                    raise ValueError("Too many active transfers")
-                fd, name = tempfile.mkstemp(
-                    prefix=".yoke-upload-", dir=destination.parent
-                )
-                os.close(fd)
-                transfer = secrets.token_urlsafe(24)
-                self._uploads[transfer] = (
-                    Path(name),
-                    destination,
-                    time.monotonic() + 900,
-                    request.expected_sha256,
-                )
-            state = self._uploads.get(transfer)
-            if state is None:
-                raise ValueError("Unknown or expired transfer")
-            temporary, target, _, expected = state
-            if target != destination or expected != request.expected_sha256:
-                raise ValueError(
-                    "Transfer destination or overwrite precondition changed"
-                )
-            size = temporary.stat().st_size
-            if request.offset > size:
-                raise ValueError("Transfer has a gap; use next_offset")
-            with temporary.open("r+b") as handle:
-                handle.seek(request.offset)
-                existing = handle.read(len(data))
-                if existing and (
-                    existing != data[: len(existing)]
-                    or request.offset + len(data) > size
-                ):
-                    raise ValueError("Retry does not match previously accepted bytes")
-                handle.seek(request.offset)
-                handle.write(data)
-                handle.flush()
-                os.fsync(handle.fileno())
-            size = temporary.stat().st_size
-            result: dict[str, Any] = {
+            replayed = self._check_finished(request.transfer_id, fingerprint)
+            if replayed is not None:
+                return replayed
+            transfer, upload = self._acquire_upload(request, destination)
+            size = _write_chunk(upload.temporary, request.offset, data)
+            result: dict[str, object] = {
                 "ok": True,
                 "transfer_id": transfer,
-                "path": str(target),
+                "path": str(upload.target),
                 "next_offset": size,
                 "bytes": size,
                 "complete": False,
             }
             if request.final:
-                try:
-                    sha = digest(temporary)
-                    if request.sha256 and sha != request.sha256.lower():
-                        raise ValueError(
-                            "SHA-256 mismatch; destination was not changed"
-                        )
-                    self._commit(temporary, target, expected)
-                    result.update(complete=True, sha256=sha)
-                    self._finished[transfer] = (
-                        result,
-                        time.monotonic() + 900,
-                        fingerprint,
-                    )
-                    if len(self._finished) > 512:
-                        del self._finished[next(iter(self._finished))]
-                finally:
-                    # Finalization is terminal, including failed create-only or
-                    # overwrite commits. Never retain an inaccessible slot.
-                    self._uploads.pop(transfer, None)
-                    temporary.unlink(missing_ok=True)
-
+                self._finalize_upload(transfer, upload, request, result, fingerprint)
             return result
 
-    def imports(self, request: ImportFiles) -> dict[str, Any]:
+    def _check_finished(
+        self, transfer: str | None, fingerprint: str
+    ) -> dict[str, object] | None:
+        if transfer is None or transfer not in self._finished:
+            return None
+        finished = self._finished[transfer]
+        if fingerprint != finished.fingerprint:
+            raise ValueError("Completed transfer retry must match its final request")
+        return finished.result
+
+    def _acquire_upload(
+        self, request: WriteBinary, destination: Path
+    ) -> tuple[str, _ActiveUpload]:
+        transfer = request.transfer_id
+        if transfer is None:
+            if request.offset != 0:
+                raise ValueError("New transfer must start at offset zero")
+            if len(self._uploads) >= 8:
+                raise ValueError("Too many active transfers")
+            fd, name = tempfile.mkstemp(prefix=".yoke-upload-", dir=destination.parent)
+            os.close(fd)
+            transfer = secrets.token_urlsafe(24)
+            upload = _ActiveUpload(
+                Path(name), destination, time.monotonic() + 900, request.expected_sha256
+            )
+            self._uploads[transfer] = upload
+            return transfer, upload
+        upload = self._uploads.get(transfer)
+        if upload is None:
+            raise ValueError("Unknown or expired transfer")
+        if (
+            upload.target != destination
+            or upload.expected_sha256 != request.expected_sha256
+        ):
+            raise ValueError("Transfer destination or overwrite precondition changed")
+        return transfer, upload
+
+    def _finalize_upload(
+        self,
+        transfer: str,
+        upload: _ActiveUpload,
+        request: WriteBinary,
+        result: dict[str, object],
+        fingerprint: str,
+    ) -> None:
+        try:
+            sha = digest(upload.temporary)
+            if request.sha256 and sha != request.sha256.lower():
+                raise ValueError("SHA-256 mismatch; destination was not changed")
+            self._commit(upload.temporary, upload.target, upload.expected_sha256)
+            result.update(complete=True, sha256=sha)
+            self._finished[transfer] = _FinishedUpload(
+                result, time.monotonic() + 900, fingerprint
+            )
+            if len(self._finished) > 512:
+                del self._finished[next(iter(self._finished))]
+        finally:
+            self._uploads.pop(transfer, None)
+            upload.temporary.unlink(missing_ok=True)
+
+    def imports(self, request: ImportFiles) -> dict[str, object]:
         if len(request.files) != len(request.destinations):
             raise ValueError("Each file needs one destination")
         if len({str(self.path(d.path)) for d in request.destinations}) != len(
             request.destinations
         ):
             raise ValueError("Import destinations must be distinct")
-        results = []
-        for source, target in zip(request.files, request.destinations):
-            temporary: Path | None = None
-            try:
-                destination = self.path(target.path)
-                fd, name = tempfile.mkstemp(
-                    prefix=".yoke-import-", dir=destination.parent
-                )
-                temporary = Path(name)
-                with os.fdopen(fd, "wb") as handle:
-                    download(source.download_url, handle)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                sha = digest(temporary)
-                size = temporary.stat().st_size
-                if target.sha256 and sha != target.sha256.lower():
-                    raise ValueError("SHA-256 mismatch")
-                with self._lock:
-                    self._commit(temporary, destination, target.expected_sha256)
-                results.append(
-                    {
-                        "ok": True,
-                        "file_id": source.file_id,
-                        "path": str(destination),
-                        "sha256": sha,
-                        "bytes": size,
-                    }
-                )
-            except Exception:
-                # HTTP exceptions may contain signed credentials. Never return URLs.
-                results.append(
-                    {
-                        "ok": False,
-                        "file_id": source.file_id,
-                        "error": "Import failed: check URL expiry, destination, size and digest",
-                    }
-                )
-            finally:
-                if temporary:
-                    temporary.unlink(missing_ok=True)
-        return {"ok": all(r["ok"] for r in results), "items": results}
+        results = [
+            self._import_one(source, target)
+            for source, target in zip(request.files, request.destinations, strict=True)
+        ]
+        return {"ok": all(bool(item["ok"]) for item in results), "items": results}
 
-    def export(self, request: ExportFile) -> dict[str, Any]:
+    def _import_one(self, source: FileObject, target: Destination) -> dict[str, object]:
+        temporary: Path | None = None
+        try:
+            destination = self.path(target.path)
+            fd, name = tempfile.mkstemp(prefix=".yoke-import-", dir=destination.parent)
+            temporary = Path(name)
+            with os.fdopen(fd, "wb") as handle:
+                download(source.download_url, handle)
+                handle.flush()
+                os.fsync(handle.fileno())
+            sha = digest(temporary)
+            size = temporary.stat().st_size
+            if target.sha256 and sha != target.sha256.lower():
+                raise ValueError("SHA-256 mismatch")
+            with self._lock:
+                self._commit(temporary, destination, target.expected_sha256)
+            return {
+                "ok": True,
+                "file_id": source.file_id,
+                "path": str(destination),
+                "sha256": sha,
+                "bytes": size,
+            }
+        except Exception:  # noqa: BLE001 - HTTP errors may carry signed URLs; failures return a sanitized result
+            # HTTP exceptions may contain signed credentials. Never return URLs.
+            return {
+                "ok": False,
+                "file_id": source.file_id,
+                "error": "Import failed: check URL expiry, destination, size and digest",
+            }
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    def export(self, request: ExportFile) -> dict[str, object]:
         path = self.path(request.path)
         if not path.is_file() or path.stat().st_size > MAX_FILE:
             raise ValueError("Export requires a regular file at most 64 MiB")
-        # Hash and page one bounded snapshot, so concurrent edits cannot mix versions.
         with path.open("rb") as handle:
             raw = handle.read(MAX_FILE + 1)
         if len(raw) > MAX_FILE:
@@ -249,23 +259,41 @@ class FileTransfers:
 
     def _prune(self) -> None:
         now = time.monotonic()
-        for key, (path, _, expiry, _) in list(self._uploads.items()):
-            if expiry < now:
-                path.unlink(missing_ok=True)
+        for key, upload in list(self._uploads.items()):
+            if upload.expires < now:
+                upload.temporary.unlink(missing_ok=True)
                 del self._uploads[key]
         self._finished = {
-            key: value for key, value in self._finished.items() if value[1] > now
+            key: value for key, value in self._finished.items() if value.expires > now
         }
 
     def close(self) -> None:
         with self._lock:
-            for path, _, _, _ in self._uploads.values():
-                path.unlink(missing_ok=True)
+            for upload in self._uploads.values():
+                upload.temporary.unlink(missing_ok=True)
             self._uploads.clear()
             self._finished.clear()
 
 
-def download(url: str, handle: Any) -> None:
+def _write_chunk(temporary: Path, offset: int, data: bytes) -> int:
+    size = temporary.stat().st_size
+    if offset > size:
+        raise ValueError("Transfer has a gap; use next_offset")
+    with temporary.open("r+b") as handle:
+        handle.seek(offset)
+        existing = handle.read(len(data))
+        if existing and (
+            existing != data[: len(existing)] or offset + len(data) > size
+        ):
+            raise ValueError("Retry does not match previously accepted bytes")
+        handle.seek(offset)
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    return temporary.stat().st_size
+
+
+def download(url: str, handle: BinaryIO) -> None:
     parsed = urlsplit(url)
     if (
         parsed.scheme != "https"
@@ -278,29 +306,30 @@ def download(url: str, handle: Any) -> None:
         parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM
     )
     if not addresses or any(
-        not ipaddress.ip_address(a[4][0]).is_global for a in addresses
+        not ipaddress.ip_address(address[4][0]).is_global for address in addresses
     ):
         raise ValueError("Download host must resolve to public addresses")
-    # Do not forward credentials across redirects or use environment proxies.
-    with httpx.Client(
-        timeout=30,
-        follow_redirects=False,
-        trust_env=False,
-        verify=tls_verification_enabled(),
-    ) as client:
-        with client.stream(
+    with (
+        httpx.Client(
+            timeout=30,
+            follow_redirects=False,
+            trust_env=False,
+            verify=tls_verification_enabled(),
+        ) as client,
+        client.stream(
             "GET",
-            httpx.URL(url).copy_with(host=addresses[0][4][0]),
+            httpx.URL(url).copy_with(host=str(addresses[0][4][0])),
             headers={"Host": parsed.netloc},
             extensions={"sni_hostname": parsed.hostname},
-        ) as response:
-            response.raise_for_status()
-            if response.status_code != 200:
-                raise ValueError("Expected a direct file download")
-            size = 0
-            deadline = time.monotonic() + 60
-            for data in response.iter_bytes(65536):
-                size += len(data)
-                if size > MAX_FILE or time.monotonic() > deadline:
-                    raise ValueError("Download exceeds size or time limit")
-                handle.write(data)
+        ) as response,
+    ):
+        response.raise_for_status()
+        if response.status_code != 200:
+            raise ValueError("Expected a direct file download")
+        size = 0
+        deadline = time.monotonic() + 60
+        for data in response.iter_bytes(65536):
+            size += len(data)
+            if size > MAX_FILE or time.monotonic() > deadline:
+                raise ValueError("Download exceeds size or time limit")
+            handle.write(data)

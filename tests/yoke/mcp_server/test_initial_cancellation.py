@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 import threading
-
+from pathlib import Path
 
 from yoke.mcp_server.config import MCPServerConfig
 from yoke.mcp_server.server import create_service

@@ -1,19 +1,18 @@
 from __future__ import annotations
 
-# ruff: noqa: ANN001,D100,D103,S101
-
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 
 import pytest
 
-from yoke.agent.tools import ModelIdentity
-from yoke.agent.tools import ToolRegistrationContext
+from yoke.agent.tools import ModelIdentity, ToolRegistrationContext
 from yoke.cli.bootstrap import tools as tools_module
 from yoke.cli.bootstrap.config import ToolDiscoveryProvider
-from yoke.cli.bootstrap.plugin_loader import _iter_tool_module_paths
-from yoke.cli.bootstrap.plugin_loader import load_tools_from_directory
+from yoke.cli.bootstrap.plugin_loader import (
+    _iter_tool_module_paths,
+    load_tools_from_directory,
+)
 
 
 def test_tool_discovery_only_walks_explicit_plugin_locations(

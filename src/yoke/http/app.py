@@ -3,24 +3,36 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import logging
 import secrets
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from fastapi import FastAPI, Request
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.base import RequestResponseEndpoint
+from starlette.responses import Response
 
+from yoke.daemon.app_state import DaemonAppState, install_daemon_state
+from yoke.daemon.lifecycle import DaemonLifecycle
 from yoke.http.errors import (
     ApiError,
     api_error_handler,
+    bind_request_id,
     error_response,
+    request_id,
     validation_error_handler,
     workspace_error_handler,
 )
+from yoke.http.reads.cache import SessionReadCache
+from yoke.http.reads.message_index import SessionMessageIndex
 from yoke.http.routes import (
     agent_run,
     catalog,
@@ -43,6 +55,10 @@ from yoke.http.routes import (
     upload,
     workspace,
 )
+from yoke.http.runtime.registry import (
+    SessionAgentFactory,
+    SessionRuntimeRegistry,
+)
 from yoke.http.services.agent_runs import AgentRunService
 from yoke.http.services.catalog_service import CatalogService
 from yoke.http.services.event_broker import EventService, GlobalEventBroker
@@ -53,12 +69,6 @@ from yoke.http.services.mcp_service import McpService
 from yoke.http.services.path_policy import PathPolicy
 from yoke.http.services.pending_input_service import PendingInputService
 from yoke.http.services.process_service import ProcessService
-from yoke.http.runtime.registry import (
-    SessionAgentFactory,
-    SessionRuntimeRegistry,
-)
-from yoke.http.reads.message_index import SessionMessageIndex
-from yoke.http.reads.cache import SessionReadCache
 from yoke.http.services.session_service import SessionService
 from yoke.http.services.skill_service import SkillService
 from yoke.http.services.thread_settlement import ThreadSettlementService
@@ -66,12 +76,13 @@ from yoke.http.services.tool_service import ToolService
 from yoke.http.services.tool_trace_service import ToolTraceService
 from yoke.http.services.upload_service import UploadService
 from yoke.http.web import install_web_routes
-from yoke.daemon.lifecycle import DaemonLifecycle
-from yoke.session import SessionStore
+from yoke.session import SessionRecord, SessionStore
 from yoke.session.admissions import AdmissionStore
 from yoke.session.events import SessionEventJournal
 from yoke.session.workspace import WorkspaceError
 
+if TYPE_CHECKING:
+    from yoke.agent.loop import RuntimeAgent
 
 LOGGER = logging.getLogger(__name__)
 
@@ -89,65 +100,126 @@ class HttpAppSettings:
     # Set by ``yoke serve --daemon``: leases, idle exit and the peer-checked socket.
     daemon: DaemonLifecycle | None = None
     daemon_socket: str | None = None
+    daemon_port: int | None = None
 
 
 def create_app(settings: HttpAppSettings | None = None) -> FastAPI:
     """Create one process-wide Yoke API application."""
     configured = settings or HttpAppSettings(auth_token=None)
-    # The daemon composition root owns schema creation and upgrades. Library
-    # readers and administration commands require an exact schema by default.
-    store = SessionStore(configured.session_directory, migrate=True)
-    broker = GlobalEventBroker()
-    journal = SessionEventJournal(store.directory)
-    events = EventService(journal, broker)
-    admissions = AdmissionStore(store.directory)
-    uploads = UploadService(store)
-    pending_inputs = PendingInputService(store, admissions, events, uploads)
-    read_cache = SessionReadCache(store)
-    message_index = SessionMessageIndex(store)
-    session_service = SessionService(
-        store, events, read_cache=read_cache, message_index=message_index
+    services = _AppServices.build(configured)
+    app = FastAPI(
+        title="Yoke HTTP API",
+        version="1",
+        openapi_url="/api/v1/openapi.json",
+        docs_url=None,
+        redoc_url=None,
+        lifespan=services.lifespan,
     )
-    runtime_registry = SessionRuntimeRegistry(
-        store=store,
-        pending_inputs=pending_inputs,
-        events=events,
-        agent_factory=configured.agent_factory or _build_http_session_agent,
-        read_cache=read_cache,
-        message_index=message_index,
-        indexed_runtime_seed=configured.indexed_runtime_seed,
-        max_active_sessions=configured.max_active_sessions,
-        max_worker_threads=configured.max_worker_threads,
-    )
-    agent_runs = AgentRunService(runtime_registry, events)
-    thread_settlement = ThreadSettlementService(session_service, runtime_registry)
-    lifecycle = configured.daemon
-    if lifecycle is not None:
-        from yoke.daemon.work import DaemonWork
+    services.install_state(app, configured)
+    _install_request_identity(app, services.lifecycle)
+    _install_exception_handlers(app)
+    for router in _ROUTERS:
+        app.include_router(router, prefix="/api/v1")
+    install_web_routes(app)
+    return app
 
-        lifecycle.bind_busy_probe(DaemonWork(store, runtime_registry).busy)
+
+_ROUTERS: tuple[APIRouter, ...] = (
+    health.router,
+    client_session.router,
+    agent_run.router,
+    catalog.router,
+    command.router,
+    daemon.router,
+    event.router,
+    filesystem.router,
+    location.router,
+    mcp.router,
+    permission.router,
+    prompt.router,
+    process.router,
+    question.router,
+    session.router,
+    skill.router,
+    tool_trace.router,
+    tool.router,
+    upload.router,
+    workspace.router,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _AppServices:
+    """The daemon's long-lived services, wired once per application."""
+
+    store: SessionStore
+    broker: GlobalEventBroker
+    journal: SessionEventJournal
+    events: EventService
+    uploads: UploadService
+    pending_inputs: PendingInputService
+    read_cache: SessionReadCache
+    message_index: SessionMessageIndex
+    session_service: SessionService
+    runtime_registry: SessionRuntimeRegistry
+    agent_runs: AgentRunService
+    thread_settlement: ThreadSettlementService
+    lifecycle: DaemonLifecycle | None
+
+    @classmethod
+    def build(cls, configured: HttpAppSettings) -> _AppServices:
+        # The daemon composition root owns schema creation and upgrades. Library
+        # readers and administration commands require an exact schema by default.
+        store = SessionStore(configured.session_directory, migrate=True)
+        broker = GlobalEventBroker()
+        journal = SessionEventJournal(store.directory)
+        events = EventService(journal, broker)
+        admissions = AdmissionStore(store.directory)
+        uploads = UploadService(store)
+        pending_inputs = PendingInputService(store, admissions, events, uploads)
+        read_cache = SessionReadCache(store)
+        message_index = SessionMessageIndex(store)
+        session_service = SessionService(
+            store, events, read_cache=read_cache, message_index=message_index
+        )
+        runtime_registry = SessionRuntimeRegistry(
+            store=store,
+            pending_inputs=pending_inputs,
+            events=events,
+            agent_factory=configured.agent_factory or _build_http_session_agent,
+            read_cache=read_cache,
+            message_index=message_index,
+            indexed_runtime_seed=configured.indexed_runtime_seed,
+            max_active_sessions=configured.max_active_sessions,
+            max_worker_threads=configured.max_worker_threads,
+        )
+        agent_runs = AgentRunService(runtime_registry, events)
+        thread_settlement = ThreadSettlementService(session_service, runtime_registry)
+        lifecycle = configured.daemon
+        if lifecycle is not None:
+            from yoke.daemon.work import DaemonWork
+
+            lifecycle.bind_busy_probe(DaemonWork(store, runtime_registry).busy)
+        return cls(
+            store=store,
+            broker=broker,
+            journal=journal,
+            events=events,
+            uploads=uploads,
+            pending_inputs=pending_inputs,
+            read_cache=read_cache,
+            message_index=message_index,
+            session_service=session_service,
+            runtime_registry=runtime_registry,
+            agent_runs=agent_runs,
+            thread_settlement=thread_settlement,
+            lifecycle=lifecycle,
+        )
 
     @asynccontextmanager
-    async def lifespan(_app: FastAPI):
-        agent_run_task = asyncio.create_task(agent_runs.watch())
-        settlement_task = asyncio.create_task(thread_settlement.watch())
-        maintenance_task = asyncio.create_task(
-            _maintain_session_index(
-                store,
-                initial_delay_seconds=2 if store.has_session_index() else 0,
-            )
-        )
-        runtime_import_task = asyncio.create_task(
-            _warm_runtime_import(initial_delay_seconds=1.5)
-        )
-        background = [
-            settlement_task,
-            maintenance_task,
-            runtime_import_task,
-            agent_run_task,
-        ]
-        if lifecycle is not None:
-            background.append(asyncio.create_task(lifecycle.watch()))
+    async def lifespan(self, _app: FastAPI) -> AsyncGenerator[None]:
+        """Run background maintenance for the app's lifetime, then shut down."""
+        background = self._start_background()
         try:
             yield
         finally:
@@ -162,58 +234,88 @@ def create_app(settings: HttpAppSettings | None = None) -> FastAPI:
                             exc_info=result,
                         )
             finally:
-                broker.close()
-                try:
-                    await runtime_registry.close_runtimes()
-                finally:
-                    agent_runs.close()
-                    try:
-                        session_service.close()
-                    finally:
-                        runtime_registry.shutdown_executor()
+                await self._close()
 
-    app = FastAPI(
-        title="Yoke HTTP API",
-        version="1",
-        openapi_url="/api/v1/openapi.json",
-        docs_url=None,
-        redoc_url=None,
-        lifespan=lifespan,
-    )
-    app.state.auth_token = configured.auth_token
-    app.state.daemon = lifecycle
-    app.state.daemon_socket = configured.daemon_socket
-    app.state.server_instance_id = f"srv_{secrets.token_hex(8)}"
-    app.state.event_broker = broker
-    app.state.event_journal = journal
-    app.state.event_service = events
-    app.state.session_service = session_service
-    app.state.thread_settlement_service = thread_settlement
-    app.state.skill_service = SkillService(store)
-    app.state.location_service = LocationService(store)
-    app.state.human_input_service = HumanInputService(store, events)
-    app.state.mcp_service = McpService(store, runtime_registry, events)
-    app.state.catalog_service = CatalogService()
-    app.state.pending_input_service = pending_inputs
-    app.state.path_policy = PathPolicy()
-    app.state.filesystem_service = FilesystemService(app.state.path_policy)
-    app.state.runtime_registry = runtime_registry
-    app.state.agent_run_service = agent_runs
-    app.state.process_service = ProcessService(runtime_registry)
-    app.state.tool_trace_service = ToolTraceService(
-        store,
-        runtime_registry,
-        privacy=events.privacy,
-        read_cache=read_cache,
-        message_index=message_index,
-    )
-    app.state.tool_service = ToolService(store, runtime_registry)
-    app.state.upload_service = uploads
+    def _start_background(self) -> list[asyncio.Task[None]]:
+        agent_run_task = asyncio.create_task(self.agent_runs.watch())
+        settlement_task = asyncio.create_task(self.thread_settlement.watch())
+        maintenance_task = asyncio.create_task(
+            _maintain_session_index(
+                self.store,
+                initial_delay_seconds=2 if self.store.has_session_index() else 0,
+            )
+        )
+        runtime_import_task = asyncio.create_task(
+            _warm_runtime_import(initial_delay_seconds=1.5)
+        )
+        background = [
+            settlement_task,
+            maintenance_task,
+            runtime_import_task,
+            agent_run_task,
+        ]
+        if self.lifecycle is not None:
+            background.append(asyncio.create_task(self.lifecycle.watch()))
+        return background
 
+    async def _close(self) -> None:
+        self.broker.close()
+        try:
+            await self.runtime_registry.close_runtimes()
+        finally:
+            self.agent_runs.close()
+            try:
+                self.session_service.close()
+            finally:
+                self.runtime_registry.shutdown_executor()
+
+    def install_state(self, app: FastAPI, configured: HttpAppSettings) -> None:
+        """Publish services on ``app.state`` for the route handlers."""
+        state = app.state
+        state.auth_token = configured.auth_token
+        install_daemon_state(
+            app,
+            DaemonAppState(
+                lifecycle=self.lifecycle,
+                socket=configured.daemon_socket,
+                port=configured.daemon_port,
+            ),
+        )
+        state.server_instance_id = f"srv_{secrets.token_hex(8)}"
+        state.event_broker = self.broker
+        state.event_journal = self.journal
+        state.event_service = self.events
+        state.session_service = self.session_service
+        state.thread_settlement_service = self.thread_settlement
+        state.skill_service = SkillService(self.store)
+        state.location_service = LocationService(self.store)
+        state.human_input_service = HumanInputService(self.store, self.events)
+        state.mcp_service = McpService(self.store, self.runtime_registry, self.events)
+        state.catalog_service = CatalogService()
+        state.pending_input_service = self.pending_inputs
+        state.path_policy = PathPolicy()
+        state.filesystem_service = FilesystemService(state.path_policy)
+        state.runtime_registry = self.runtime_registry
+        state.agent_run_service = self.agent_runs
+        state.process_service = ProcessService(self.runtime_registry)
+        state.tool_trace_service = ToolTraceService(
+            self.store,
+            self.runtime_registry,
+            privacy=self.events.privacy,
+            read_cache=self.read_cache,
+            message_index=self.message_index,
+        )
+        state.tool_service = ToolService(self.store, self.runtime_registry)
+        state.upload_service = self.uploads
+
+
+def _install_request_identity(app: FastAPI, lifecycle: DaemonLifecycle | None) -> None:
     @app.middleware("http")
-    async def request_identity(request: Request, call_next):  # noqa: ANN001,ANN202
-        request.state.request_id = (
-            request.headers.get("x-request-id") or f"req_{uuid4().hex}"
+    async def request_identity(
+        request: Request, call_next: RequestResponseEndpoint
+    ) -> Response:
+        bind_request_id(
+            request, request.headers.get("x-request-id") or f"req_{uuid4().hex}"
         )
         mutation = (
             lifecycle is not None
@@ -235,29 +337,33 @@ def create_app(settings: HttpAppSettings | None = None) -> FastAPI:
         finally:
             if mutation and lifecycle is not None:
                 lifecycle.end_mutation()
-        response.headers["X-Request-ID"] = request.state.request_id
+        response.headers["X-Request-ID"] = request_id(request)
         return response
 
+
+def _install_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
-    async def handle_api_error(request: Request, exc: ApiError):  # noqa: ANN202
+    async def handle_api_error(request: Request, exc: ApiError) -> JSONResponse:
         return await api_error_handler(request, exc)
 
     @app.exception_handler(WorkspaceError)
-    async def handle_workspace_error(request: Request, exc: WorkspaceError):  # noqa: ANN202
+    async def handle_workspace_error(
+        request: Request, exc: WorkspaceError
+    ) -> JSONResponse:
         return await workspace_error_handler(request, exc)
 
     @app.exception_handler(RequestValidationError)
-    async def handle_validation_error(  # noqa: ANN202
+    async def handle_validation_error(
         request: Request,
         exc: RequestValidationError,
-    ):
+    ) -> JSONResponse:
         return await validation_error_handler(request, exc)
 
     @app.exception_handler(StarletteHTTPException)
-    async def handle_http_error(  # noqa: ANN202
+    async def handle_http_error(
         request: Request,
         exc: StarletteHTTPException,
-    ):
+    ) -> JSONResponse:
         code = "unauthorized" if exc.status_code == 401 else "http_error"
         return error_response(
             request,
@@ -267,31 +373,8 @@ def create_app(settings: HttpAppSettings | None = None) -> FastAPI:
             headers=exc.headers,
         )
 
-    app.include_router(health.router, prefix="/api/v1")
-    app.include_router(client_session.router, prefix="/api/v1")
-    app.include_router(agent_run.router, prefix="/api/v1")
-    app.include_router(catalog.router, prefix="/api/v1")
-    app.include_router(command.router, prefix="/api/v1")
-    app.include_router(daemon.router, prefix="/api/v1")
-    app.include_router(event.router, prefix="/api/v1")
-    app.include_router(filesystem.router, prefix="/api/v1")
-    app.include_router(location.router, prefix="/api/v1")
-    app.include_router(mcp.router, prefix="/api/v1")
-    app.include_router(permission.router, prefix="/api/v1")
-    app.include_router(prompt.router, prefix="/api/v1")
-    app.include_router(process.router, prefix="/api/v1")
-    app.include_router(question.router, prefix="/api/v1")
-    app.include_router(session.router, prefix="/api/v1")
-    app.include_router(skill.router, prefix="/api/v1")
-    app.include_router(tool_trace.router, prefix="/api/v1")
-    app.include_router(tool.router, prefix="/api/v1")
-    app.include_router(upload.router, prefix="/api/v1")
-    app.include_router(workspace.router, prefix="/api/v1")
-    install_web_routes(app)
-    return app
 
-
-def _build_http_session_agent(record):  # noqa: ANN001,ANN202
+def _build_http_session_agent(record: SessionRecord) -> RuntimeAgent:
     """Import the CLI/provider runtime only when a session actually needs an agent."""
     from yoke.http.runtime.factory import build_http_session_agent
 
@@ -311,7 +394,7 @@ async def _maintain_session_index(
     while True:
         try:
             await asyncio.to_thread(store.maintain_index, force=force)
-        except Exception:  # noqa: BLE001 - maintenance must survive corrupt data and transient I/O
+        except Exception:
             LOGGER.exception("Session index maintenance failed; retrying")
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, 60)
@@ -325,8 +408,4 @@ async def _warm_runtime_import(*, initial_delay_seconds: float) -> None:
     """Warm HTTP turn imports after first paint without blocking server startup."""
     if initial_delay_seconds:
         await asyncio.sleep(initial_delay_seconds)
-    await asyncio.to_thread(_load_runtime_module)
-
-
-def _load_runtime_module() -> None:
-    import yoke.http.runtime.runtime  # noqa: F401,PLC0415
+    await asyncio.to_thread(importlib.import_module, "yoke.http.runtime.runtime")

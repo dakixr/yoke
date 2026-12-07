@@ -7,21 +7,24 @@ import importlib.util
 import logging
 import os
 import sys
-from collections.abc import Callable
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from types import ModuleType
 from typing import cast
 
-from yoke.agent.tools import LocalTool
-from yoke.agent.tools import ToolRegistration
-from yoke.agent.tools import ToolRegistrationContext
-from yoke.agent.tools import ToolRuntimeContext
+from yoke.agent.tools import (
+    LocalTool,
+    ToolRegistration,
+    ToolRegistrationContext,
+    ToolRuntimeContext,
+)
 from yoke.agent.tools.context import normalize_tool_registration
-from yoke.cli.bootstrap.types import LoadedTool
-from yoke.cli.bootstrap.types import LoadedToolGroup
-from yoke.cli.bootstrap.types import LoadedSystemMessage
-from yoke.cli.bootstrap.types import ToolSourceKind
+from yoke.cli.bootstrap.types import (
+    LoadedSystemMessage,
+    LoadedTool,
+    LoadedToolGroup,
+    ToolSourceKind,
+)
 
 type RegisterToolsFunc = Callable[[ToolRegistrationContext], ToolRegistration]
 LOGGER = logging.getLogger(__name__)
@@ -56,7 +59,7 @@ def load_tools_from_directory(
                     path=path,
                     source_kind=source_kind,
                 )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - a broken user plugin must not stop startup; skip it with a warning
             LOGGER.warning("Skipping tool plugin %s: %s", path, exc)
             continue
         loaded.extend(group.tools)
@@ -70,15 +73,15 @@ def _tool_scope_label(source_kind: ToolSourceKind) -> str:
 
 def _iter_tool_module_paths(directory: Path) -> Iterable[Path]:
     """Yield only documented plugin locations under one ``.yoke`` directory."""
-    paths: list[Path] = []
-
     try:
         direct_entries = list(directory.iterdir())
     except OSError:
         direct_entries = []
-    for path in direct_entries:
-        if path.is_file() and _is_tool_module_name(path.name):
-            paths.append(path)
+    paths: list[Path] = [
+        path
+        for path in direct_entries
+        if path.is_file() and _is_tool_module_name(path.name)
+    ]
 
     tools_directory = directory / "tools"
     if not tools_directory.is_dir():
@@ -90,9 +93,11 @@ def _iter_tool_module_paths(directory: Path) -> Iterable[Path]:
             name for name in directory_names if name != "__pycache__"
         )
         current_path = Path(current)
-        for file_name in file_names:
-            if _is_tool_module_name(file_name):
-                paths.append(current_path / file_name)
+        paths.extend(
+            current_path / file_name
+            for file_name in file_names
+            if _is_tool_module_name(file_name)
+        )
     yield from sorted(paths)
 
 
@@ -134,7 +139,7 @@ def _ensure_tool_package(directory: Path) -> str:
         package = ModuleType(package_name)
         package.__file__ = str(directory / "__init__.py")
         package.__package__ = package_name
-        package.__path__ = [str(directory)]  # type: ignore[attr-defined]
+        package.__path__ = [str(directory)]
         sys.modules[package_name] = package
     return package_name
 

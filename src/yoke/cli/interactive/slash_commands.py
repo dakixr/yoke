@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from yoke.agent.models import Message
+from yoke.cli.backend.daemon import DaemonActiveSession
 from yoke.cli.config import CLIArgs
 from yoke.cli.image_input import ImageAttachment, resolve_image_path
 from yoke.cli.interactive.agents import print_agent_table
@@ -17,11 +18,10 @@ from yoke.cli.interactive.skill_commands import handle_skill_load
 from yoke.cli.interactive.tools_menu import handle_tools_menu
 from yoke.cli.interactive.tree_command import _handle_tree_command
 from yoke.cli.render import format_compaction_note, print_scrollback_notice
-from yoke.cli.backend.daemon import DaemonActiveSession
 
 
 def agents(
-    ctx: CommandContext, command: str
+    ctx: CommandContext, _command: str
 ) -> tuple[bool, list[Message], DaemonActiveSession]:
     active_session = ctx.active_session
     agent = ctx.backend
@@ -32,7 +32,7 @@ def agents(
 
 
 def ps(
-    ctx: CommandContext, command: str
+    ctx: CommandContext, _command: str
 ) -> tuple[bool, list[Message], DaemonActiveSession]:
     active_session = ctx.active_session
     agent = ctx.backend
@@ -139,7 +139,7 @@ def model(
 
 
 def tools(
-    ctx: CommandContext, command: str
+    ctx: CommandContext, _command: str
 ) -> tuple[bool, list[Message], DaemonActiveSession]:
     active_session = ctx.active_session
     agent = ctx.backend
@@ -189,7 +189,7 @@ def title(
 
 
 def regenerate_title(
-    ctx: CommandContext, command: str
+    ctx: CommandContext, _command: str
 ) -> tuple[bool, list[Message], DaemonActiveSession]:
     active_session = ctx.active_session
     agent = ctx.backend
@@ -207,7 +207,7 @@ def regenerate_title(
 
 
 def pin(
-    ctx: CommandContext, command: str
+    ctx: CommandContext, _command: str
 ) -> tuple[bool, list[Message], DaemonActiveSession]:
     active_session = ctx.active_session
     agent = ctx.backend
@@ -221,7 +221,7 @@ def pin(
 
 
 def info(
-    ctx: CommandContext, command: str
+    ctx: CommandContext, _command: str
 ) -> tuple[bool, list[Message], DaemonActiveSession]:
     active_session = ctx.active_session
     console = ctx.console
@@ -231,7 +231,7 @@ def info(
 
 
 def fork(
-    ctx: CommandContext, command: str
+    ctx: CommandContext, _command: str
 ) -> tuple[bool, list[Message], DaemonActiveSession]:
     active_session = ctx.active_session
     agent = ctx.backend
@@ -246,7 +246,7 @@ def fork(
 
 
 def tree(
-    ctx: CommandContext, command: str
+    ctx: CommandContext, _command: str
 ) -> tuple[bool, list[Message], DaemonActiveSession]:
     active_session = ctx.active_session
     agent = ctx.backend
@@ -269,7 +269,7 @@ def tree(
 
 
 def compact(
-    ctx: CommandContext, command: str
+    ctx: CommandContext, _command: str
 ) -> tuple[bool, list[Message], DaemonActiveSession]:
     active_session = ctx.active_session
     agent = ctx.backend
@@ -290,7 +290,7 @@ def compact(
 
 
 def new(
-    ctx: CommandContext, command: str
+    ctx: CommandContext, _command: str
 ) -> tuple[bool, list[Message], DaemonActiveSession]:
     agent = ctx.backend
     console = ctx.console
@@ -304,7 +304,7 @@ def new(
 
 
 def shortcuts(
-    ctx: CommandContext, command: str
+    ctx: CommandContext, _command: str
 ) -> tuple[bool, list[Message], DaemonActiveSession]:
     from yoke.cli.interactive.prompt.keys import shortcut_notice
 

@@ -1,18 +1,14 @@
 from __future__ import annotations
 
-# ruff: noqa: ANN401, D100, D101, D102, D103, S101
-
 import json
 import sys
 from types import ModuleType
-from typing import Any
-from typing import cast
+from typing import Any, cast
 
 from yoke.agent.models import Message
-from yoke.agent.tools.web import WebFetchTool
-from yoke.agent.tools.web import WebResearchTool
-from yoke.agent.tools.web.fetch import clear_fetch_cache
-from yoke.agent.tools.web.fetch import web_search
+from yoke.agent.tools.web import WebFetchTool, WebResearchTool
+from yoke.agent.tools.web.fetch import clear_fetch_cache, web_search
+from yoke.ai.providers.base import ProviderDefaults
 
 
 class FakeResponse:
@@ -40,13 +36,20 @@ class FakeResponse:
         return json.loads(self.text)
 
 
-class HostedSearchProvider:
+class HostedSearchProvider(ProviderDefaults):
     provider_name = "codex"
     supports_image_inputs = True
     max_images_per_message = None
 
     def __init__(self) -> None:
         self.calls: list[tuple[list[Message], list[dict[str, object]]]] = []
+
+    def complete(
+        self, messages: list[Message], tools: list[dict[str, object]]
+    ) -> Message:
+        return self.complete_with_cancel(
+            messages, tools, cancel_requested=lambda: False
+        )
 
     def complete_with_cancel(
         self,
@@ -68,7 +71,7 @@ def test_web_fetch_returns_agent_metadata(monkeypatch: Any) -> None:
     class FakeMarkItDown:
         def convert_stream(self, *args: object, **kwargs: object) -> object:
             class Converted:
-                text_content = (
+                markdown = (
                     "# Install\n\nUse pip install example.\n\n"
                     "[API reference](/api)\n\n```\npip install example\n```"
                 )

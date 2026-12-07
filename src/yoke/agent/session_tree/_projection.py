@@ -4,27 +4,25 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from yoke.agent.models import ConversationEntry
-from yoke.agent.models import MemorySnapshot
-from yoke.agent.models import Message
+from yoke.agent.models import ConversationEntry, MemorySnapshot, Message
 from yoke.agent.tool_context import normalize_legacy_tool_context_entries
 
-from .errors import InvalidCheckpointError
-from ._memory import parse_memory_message
-from .projections import AuditItem
-from .projections import AuditView
-from .projections import CheckpointView
-from .projections import ConversationView
-from .projections import ProviderView
-from .projections import RuntimeView
-from .projections import RuntimeContextSeed
-from .projections import ScrollbackView
-from .values import EntryRef
-from .values import MessageView
 from ._handoff import reconnect_detached_handoff
+from ._memory import parse_memory_message
+from ._tool_sequence import recovered_tool_result_entries, tail_open_tool_call_ids
 from ._topology import active_path
-from ._tool_sequence import recovered_tool_result_entries
-from ._tool_sequence import tail_open_tool_call_ids
+from .errors import InvalidCheckpointError
+from .projections import (
+    AuditItem,
+    AuditView,
+    CheckpointView,
+    ConversationView,
+    ProviderView,
+    RuntimeContextSeed,
+    RuntimeView,
+    ScrollbackView,
+)
+from .values import EntryRef, MessageView
 
 _NON_CHAT_KINDS = {
     "instruction",
@@ -68,7 +66,7 @@ def runtime_view(
     current = EntryRef(scope, leaf_id) if leaf_id is not None else None
     return RuntimeView(
         current=current,
-        messages=tuple(MessageView._from_message(item) for item in messages),
+        messages=tuple(MessageView.of(item) for item in messages),
         checkpoint=checkpoint_view,
     )
 
@@ -81,8 +79,7 @@ def provider_view(
     checkpoint = _resolve_checkpoint(entries, path)
     return ProviderView(
         messages=tuple(
-            MessageView._from_message(item)
-            for item in _provider_messages(path, checkpoint)
+            MessageView.of(item) for item in _provider_messages(path, checkpoint)
         ),
         checkpoint_generation=(
             checkpoint.generation if checkpoint is not None else None
@@ -127,7 +124,7 @@ def scrollback_view(
             "history."
         )
     return ScrollbackView(
-        messages=tuple(MessageView._from_message(item) for item in visible),
+        messages=tuple(MessageView.of(item) for item in visible),
         omitted_count=omitted,
         notice=notice,
     )
@@ -155,9 +152,7 @@ def audit_view(
                 ref=EntryRef(scope, entry.id),
                 kind=entry.kind,
                 message=(
-                    MessageView._from_message(entry.message)
-                    if entry.message is not None
-                    else None
+                    MessageView.of(entry.message) if entry.message is not None else None
                 ),
                 label=label if isinstance(label, str) else None,
                 created_at=entry.created_at,
@@ -169,8 +164,10 @@ def audit_view(
                 current=entry.id == leaf_id,
             )
         )
-        for index in range(len(descendants) - 1, -1, -1):
-            stack.append((descendants[index], depth + 1, lineage, index))
+        stack.extend(
+            (descendants[index], depth + 1, lineage, index)
+            for index in range(len(descendants) - 1, -1, -1)
+        )
     return AuditView(items=tuple(items))
 
 
@@ -354,14 +351,14 @@ def _entry_message_value(
     defensive: bool,
 ) -> Message:
     """Return one entry message with runtime-only provider projection provenance."""
-    assert entry.message is not None  # noqa: S101
+    assert entry.message is not None
     message = _message_value(entry.message, defensive=defensive)
     if entry.kind == "tool_result":
         projection = entry.metadata.get("provider_result_projection")
         resolved = projection if isinstance(projection, str) and projection else None
         if resolved is not None and not defensive:
             message = message.model_copy(deep=False)
-        message._provider_result_projection = resolved
+        message.set_provider_result_projection(resolved)
     return message
 
 

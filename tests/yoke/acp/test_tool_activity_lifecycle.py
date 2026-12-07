@@ -7,7 +7,7 @@ import copy
 import json
 import os
 import unittest
-from typing import Any
+from typing import Any, override
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -29,7 +29,8 @@ class ToolNative(FixtureNative):
         self.reason = "end_turn"
         self.error = False
 
-    async def turn(self, session_id, text, input_id, work, emit, **kwargs) -> str:
+    @override
+    async def turn(self, session_id, prompt, input_id, work, emit) -> str:
         await emit(
             "session.tool.started",
             {
@@ -54,6 +55,7 @@ class ToolNative(FixtureNative):
 
 
 class ToolActivityTurnTests(unittest.IsolatedAsyncioTestCase):
+    @override
     async def asyncSetUp(self) -> None:
         self.native = ToolNative()
         self.agent = YokeAcpAgent(self.native)
@@ -62,8 +64,24 @@ class ToolActivityTurnTests(unittest.IsolatedAsyncioTestCase):
         await self.agent.new_session(os.getcwd())
         self.updates.clear()
 
+    @override
     async def asyncTearDown(self) -> None:
         await self.agent.close()
+
+    async def request_permission(
+        self,
+        session_id: str,
+        tool_call: dict[str, object],
+        options: list[s.PermissionOption],
+    ) -> s.RequestPermissionResponse:
+        return s.RequestPermissionResponse.model_validate(
+            {"outcome": {"outcome": "cancelled"}}
+        )
+
+    async def create_elicitation(
+        self, message: str, mode: s.ElicitationFormSessionMode
+    ) -> s.CreateElicitationResponse:
+        return s.CancelElicitationResponse(action="cancel")
 
     async def session_update(self, session_id: str, update: dict[str, Any]) -> None:
         s.SessionNotification.model_validate(
@@ -196,7 +214,7 @@ class ToolPresentationEdgeTests(unittest.TestCase):
         raw = "*** Begin Patch\n*** Add File: src/new.py\n+hello\n*** End Patch"
         for arguments in (raw, json.dumps(raw)):
             tools = ToolCallProjector("/native/repo")
-            update = tools.update(
+            update: dict[str, Any] = tools.update(
                 start=True,
                 data={
                     "tool_call_id": "patch",
@@ -219,6 +237,7 @@ class ToolPresentationEdgeTests(unittest.TestCase):
 
 
 class WireNative(NativeClient):
+    @override
     async def events(self, queue, ready) -> None:
         ready.set()
         await asyncio.Event().wait()

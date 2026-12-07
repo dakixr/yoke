@@ -1,8 +1,8 @@
 """Lazy public exports; generate the matching stub with docs/tools/generate_exports.py."""
 
 from __future__ import annotations
+
 from importlib import import_module
-from typing import Any
 
 _LAZY_EXPORTS = {
     "Agent": "yoke.ai.sdk",
@@ -34,7 +34,7 @@ _LAZY_EXPORTS = {
 __all__ = list(_LAZY_EXPORTS)  # pyright: ignore[reportUnsupportedDunderAll]
 
 
-def __getattr__(name: str) -> Any:
+def __getattr__(name: str) -> object:
     """Resolve an export on first access, retaining normal module identity."""
     target = _LAZY_EXPORTS.get(name)
     if target is None:

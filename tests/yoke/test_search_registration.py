@@ -1,17 +1,16 @@
-# ruff: noqa: D100,D103,S101
-
 from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
-from yoke.agent.tools import ModelIdentity
-from yoke.agent.tools import ToolRegistrationContext
-from yoke.agent.tools import register_search_tools
+from yoke.agent.tools import (
+    ModelIdentity,
+    ToolRegistrationContext,
+    register_search_tools,
+)
 
 
 def registration_context(tmp_path: Path) -> ToolRegistrationContext:

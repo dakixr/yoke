@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import override
 
 import httpx
 
@@ -15,21 +15,21 @@ from yoke.ai.providers.base import (
     ProviderCancelledError,
     ProviderError,
     ProviderModelInfo,
-    ProviderRateLimitError,
-    ProviderServerError,
 )
 from yoke.ai.providers.http_retry import (
+    HTTPRetryPolicy,
     RetryDecision,
     StreamProgress,
-    backoff_seconds,
-    error_detail,
-    retry_after_seconds,
-    retryable_status,
+    response_error,
     run_with_retry,
 )
 from yoke.ai.providers.model_selection import (
     ModelCatalogMixin,
     set_config_model_from_catalog,
+)
+from yoke.ai.providers.openai_compat.streaming import (
+    ChatSSEOptions,
+    parse_chat_sse_response,
 )
 from yoke.ai.providers.zai.models import (
     MODEL_CATALOG,
@@ -38,7 +38,6 @@ from yoke.ai.providers.zai.models import (
     _thinking_config,
 )
 from yoke.ai.providers.zai.recovery import ZAIMessageRecovery
-from yoke.ai.providers.zai.streaming import parse_sse_response
 
 
 class ZAIProvider(
@@ -70,6 +69,7 @@ class ZAIProvider(
         self._sleep = sleep or time.sleep
         self._client = http_client or self._new_client()
 
+    @override
     def _new_client(self) -> httpx.Client:
         return httpx.Client(
             base_url=self.config.base_url.rstrip("/"),
@@ -85,25 +85,21 @@ class ZAIProvider(
             verify=tls_verification_enabled(),
         )
 
+    @override
     def _fork_client(self) -> httpx.Client | None:
         return None if self._owns_client else self._client
 
+    @override
     def list_models(self) -> list[ProviderModelInfo]:
         return [model.model_copy(deep=True) for model in MODEL_CATALOG]
 
-    def _complete_impl(
-        self,
-        messages: list[Message],
-        tools: list[dict[str, object]],
-        *,
-        cancel_requested: Callable[[], bool],
-    ) -> Message:
-        prepared_messages = self._recovery.prepare_messages(messages)
-        payload: dict[str, Any] = {
+    def _build_payload(
+        self, messages: list[Message], tools: list[dict[str, object]]
+    ) -> dict[str, object]:
+        payload: dict[str, object] = {
             "model": self.config.model,
             "messages": [
-                self._recovery.message_to_api_dict(message)
-                for message in prepared_messages
+                self._recovery.message_to_api_dict(message) for message in messages
             ],
             "stream": True,
         }
@@ -114,14 +110,45 @@ class ZAIProvider(
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
+        return payload
 
+    def _retry_policy(self) -> HTTPRetryPolicy:
+        return HTTPRetryPolicy(
+            provider_name=self.provider_name,
+            model=self.config.model,
+            max_retries=self.config.max_retries,
+            backoff=self.config.retry_backoff_seconds,
+            maximum=self.config.max_retry_backoff_seconds,
+            prefix="ZAI",
+            retry_request_errors=False,
+            cap_retry_after=False,
+            emit_retry_events=False,
+        )
+
+    @override
+    def _complete_impl(
+        self,
+        messages: list[Message],
+        tools: list[dict[str, object]],
+        *,
+        cancel_requested: Callable[[], bool],
+    ) -> Message:
+        prepared_messages = self._recovery.prepare_messages(messages)
+        payload = self._build_payload(prepared_messages, tools)
         stream_timeout = httpx.Timeout(
             self.config.read_idle_timeout_seconds,
             connect=self.config.connect_timeout_seconds,
         )
         endpoint = f"{self.config.base_url.rstrip('/')}/chat/completions"
-
-        attempted_message_recovery = False
+        sse_options = ChatSSEOptions(
+            provider_name=PROVIDER_NAME,
+            model_id=self.config.model,
+            label="ZAI",
+            strict=False,
+            reject_empty=True,
+        )
+        policy = self._retry_policy()
+        attempted_recovery = False
         progress: StreamProgress | None = None
 
         def attempt(number: int) -> Message:
@@ -130,53 +157,24 @@ class ZAIProvider(
             with self._client.stream(
                 "POST", endpoint, json=payload, timeout=stream_timeout
             ) as response:
-                if response.is_error:
-                    detail = error_detail(response)
-                    if response.status_code == 429:
-                        raise ProviderRateLimitError(
-                            f"ZAI request failed after {number + 1} attempts: {detail}"
-                            if number >= self.config.max_retries
-                            else f"ZAI request was rate limited: {detail}",
-                            retry_after_seconds=retry_after_seconds(response),
-                        )
-                    if retryable_status(response.status_code):
-                        raise ProviderServerError(
-                            f"ZAI request failed after {number + 1} attempts: {detail}"
-                            if number >= self.config.max_retries
-                            else f"ZAI server error: {detail}",
-                            status_code=response.status_code,
-                        )
-                    raise ProviderError(
-                        f"ZAI request failed: {detail}",
-                        status_code=response.status_code,
-                    )
-                progress = StreamProgress(response)
-                return parse_sse_response(
+                error = response_error(
                     response,
-                    model_id=self.config.model,
+                    prefix="ZAI",
+                    exhausted_attempts=number + 1
+                    if number >= self.config.max_retries
+                    else None,
+                )
+                if error is not None:
+                    raise error
+                progress = StreamProgress(response)
+                return parse_chat_sse_response(
+                    response,
+                    options=sse_options,
                     cancel_requested=cancel_requested,
                 )
 
         def classify(error: Exception, number: int) -> RetryDecision:
-            nonlocal attempted_message_recovery, prepared_messages
-            delay = 0.0
-            if number < self.config.max_retries:
-                if (
-                    isinstance(error, ProviderRateLimitError)
-                    and error.retry_after_seconds is not None
-                ):
-                    delay = error.retry_after_seconds
-                elif isinstance(
-                    error,
-                    ProviderRateLimitError
-                    | ProviderServerError
-                    | httpx.TimeoutException,
-                ):
-                    delay = backoff_seconds(
-                        number,
-                        self.config.retry_backoff_seconds,
-                        self.config.max_retry_backoff_seconds,
-                    )
+            nonlocal attempted_recovery, prepared_messages
             if isinstance(error, httpx.TimeoutException):
                 if cancel_requested():
                     return RetryDecision(ProviderCancelledError())
@@ -186,67 +184,21 @@ class ZAIProvider(
                             "ZAI stream interrupted after response bytes were received."
                         )
                     )
-                return RetryDecision(
-                    ProviderError(
-                        f"ZAI request timed out after {number + 1} attempts."
-                        if number >= self.config.max_retries
-                        else "ZAI request timed out (server went silent)."
-                    ),
-                    delay,
-                )
-            if isinstance(error, httpx.RequestError):
-                return RetryDecision(
-                    ProviderCancelledError()
-                    if cancel_requested()
-                    else ProviderError(f"ZAI request failed: {error}")
-                )
-            if isinstance(error, ProviderRateLimitError):
-                return RetryDecision(
-                    error,
-                    error.retry_after_seconds
-                    if error.retry_after_seconds is not None
-                    else delay,
-                )
-            if isinstance(error, ProviderServerError):
-                return RetryDecision(error, delay)
-            if isinstance(error, ProviderError) and error.status_code is not None:
-                detail = str(error).removeprefix("ZAI request failed: ")
-                if (
-                    not attempted_message_recovery
-                    and self._recovery.looks_like_illegal_messages_error(detail)
-                ):
-                    self._recovery.log_debug_event(
-                        "illegal_messages_error",
-                        detail=detail,
-                        messages=[
-                            message.to_api_dict() for message in prepared_messages
-                        ],
-                    )
-                    recovered = self._recovery.recover_illegal_messages(
-                        prepared_messages
-                    )
-                    attempted_message_recovery = True
-                    if recovered != prepared_messages:
-
-                        def recover() -> None:
-                            nonlocal prepared_messages
-                            self._recovery.log_debug_event(
-                                "illegal_messages_recovery",
-                                detail=detail,
-                                messages=[
-                                    message.to_api_dict() for message in recovered
-                                ],
-                            )
-                            prepared_messages = recovered
-                            payload["messages"] = [
-                                self._recovery.message_to_api_dict(message)
-                                for message in recovered
-                            ]
-
-                        return RetryDecision(
-                            error, 0.0, recover=True, before_retry=recover
+                if number >= self.config.max_retries:
+                    return RetryDecision(
+                        ProviderError(
+                            f"ZAI request timed out after {number + 1} attempts."
                         )
-            return RetryDecision(error)
+                    )
+            if not attempted_recovery and isinstance(error, ProviderError):
+                decision = self._maybe_recover_messages(
+                    error, prepared_messages, payload
+                )
+                if decision is not None:
+                    attempted_recovery = True
+                    prepared_messages = decision[1]
+                    return decision[0]
+            return policy.classify(error, number, cancel_requested=cancel_requested)
 
         return run_with_retry(
             attempt,
@@ -255,4 +207,39 @@ class ZAIProvider(
             max_recoveries=1,
             cancel_requested=cancel_requested,
             sleep=self._sleep,
+        )
+
+    def _maybe_recover_messages(
+        self,
+        error: ProviderError,
+        prepared_messages: list[Message],
+        payload: dict[str, object],
+    ) -> tuple[RetryDecision, list[Message]] | None:
+        if error.status_code is None:
+            return None
+        detail = str(error).removeprefix("ZAI request failed: ")
+        if not self._recovery.looks_like_illegal_messages_error(detail):
+            return None
+        self._recovery.log_debug_event(
+            "illegal_messages_error",
+            detail=detail,
+            messages=[message.to_api_dict() for message in prepared_messages],
+        )
+        recovered = self._recovery.recover_illegal_messages(prepared_messages)
+        if recovered == prepared_messages:
+            return None
+
+        def apply_recovery() -> None:
+            self._recovery.log_debug_event(
+                "illegal_messages_recovery",
+                detail=detail,
+                messages=[message.to_api_dict() for message in recovered],
+            )
+            payload["messages"] = [
+                self._recovery.message_to_api_dict(message) for message in recovered
+            ]
+
+        return (
+            RetryDecision(error, 0.0, recover=True, before_retry=apply_recovery),
+            recovered,
         )

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-# ruff: noqa: S101
-
 import ssl
 from pathlib import Path
 from typing import Any

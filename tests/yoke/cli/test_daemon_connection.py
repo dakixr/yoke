@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 
 from tests.yoke.daemon.support import sandbox as sandbox
-
+from yoke._json import is_json_dict
 from yoke.cli.backend.connection import DaemonRequestError, SessionConnection
 from yoke.http.app import HttpAppSettings, create_app
 from yoke.http.services.event_broker import live_event
@@ -54,9 +54,9 @@ def test_session_stream_recovers_history_without_duplicate_durable_events(
                 )
                 assert isinstance(recovered_seq, int) and isinstance(initial_seq, int)
                 assert recovered_seq >= initial_seq
-                assert connection.session_request("GET", "/client")["data"][
-                    "owners"
-                ] == [connection.owner]
+                client = connection.session_request("GET", "/client")["data"]
+                assert is_json_dict(client)
+                assert client["owners"] == [connection.owner]
                 clients = app.state.runtime_registry.get_if_loaded(
                     "test"
                 ).resources.configuration.clients

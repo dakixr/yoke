@@ -3,22 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncGenerator
 from typing import Annotated
 
-from fastapi import APIRouter
-from fastapi import Depends
-from fastapi import Query
-from fastapi import Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
-from yoke.daemon.lifecycle import DaemonLifecycle
+from yoke.daemon.app_state import daemon_state
 from yoke.http.auth import require_auth
-from yoke.http.models.event import HistoryResponse
-from yoke.http.services.event_broker import GlobalEventBroker
-from yoke.http.services.event_broker import live_event
-from yoke.http.services.event_broker import public_event_from_session_event
+from yoke.http.models.event import HistoryResponse, PublicEvent
+from yoke.http.services.event_broker import (
+    GlobalEventBroker,
+    live_event,
+    public_event_from_session_event,
+)
 from yoke.session.events import SessionEventJournal
-
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
@@ -35,7 +34,7 @@ async def stream_events(
     ),
 ) -> StreamingResponse:
     broker: GlobalEventBroker = request.app.state.event_broker
-    lifecycle: DaemonLifecycle | None = getattr(request.app.state, "daemon", None)
+    lifecycle = daemon_state(request).lifecycle
     if session_id is not None:
         request.app.state.session_service.get_session(session_id)
     subscription = broker.subscribe(session_id)
@@ -44,7 +43,7 @@ async def stream_events(
         {"serverInstanceID": request.app.state.server_instance_id},
     )
 
-    async def body():  # noqa: ANN202
+    async def body() -> AsyncGenerator[str]:
         # Opened inside the body so the generator's finally always closes it.
         lease = (
             lifecycle.open_lease(client)
@@ -97,6 +96,6 @@ def session_history(
     )
 
 
-def _sse(event) -> str:  # noqa: ANN001
+def _sse(event: PublicEvent) -> str:
     data = event.model_dump_json(by_alias=True)
     return f"id: {event.id}\nevent: {event.type}\ndata: {data}\n\n"

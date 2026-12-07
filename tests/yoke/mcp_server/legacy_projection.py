@@ -1,13 +1,14 @@
 """Frozen downstream presentation from 21dca9f for differential regression tests."""
 
 from typing import cast
+
 from yoke.mcp.results import (
-    mcp_result_text,
-    truncate_result_text,
-    bounded_structured_content,
-    persist_full_mcp_text,
-    persist_full_mcp_result,
     add_full_output_path_to_text_result,
+    bounded_structured_content,
+    mcp_result_text,
+    persist_full_mcp_result,
+    persist_full_mcp_text,
+    truncate_result_text,
 )
 
 

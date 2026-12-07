@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
 
 from fastapi import Request, status
 from fastapi.exceptions import RequestValidationError
@@ -21,7 +20,7 @@ class ApiError(Exception):
     status_code: int
     code: str
     message: str
-    details: dict[str, Any] | None = None
+    details: dict[str, object] | None = None
 
 
 def session_not_found() -> ApiError:
@@ -34,9 +33,17 @@ def session_busy(message: str = "Session must be idle for this operation.") -> A
     return ApiError(409, "session_busy", message)
 
 
+_REQUEST_ID_SCOPE_KEY = "yoke.request_id"
+
+
+def bind_request_id(request: Request, value: str) -> None:
+    """Record the request trace identity for handlers and the response header."""
+    request.scope[_REQUEST_ID_SCOPE_KEY] = value
+
+
 def request_id(request: Request) -> str:
     """Return the request trace identity assigned by middleware."""
-    return str(getattr(request.state, "request_id", "unknown"))
+    return str(request.scope.get(_REQUEST_ID_SCOPE_KEY, "unknown"))
 
 
 def error_response(
@@ -45,7 +52,7 @@ def error_response(
     status_code: int,
     code: str,
     message: str,
-    details: dict[str, Any] | None = None,
+    details: dict[str, object] | None = None,
     headers: Mapping[str, str] | None = None,
 ) -> JSONResponse:
     """Build the stable public error envelope."""

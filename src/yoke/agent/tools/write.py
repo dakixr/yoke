@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import override
+
 from pydantic import Field
 
 from .base import WorkspaceTool
@@ -22,6 +24,7 @@ class WriteTool(WorkspaceTool):
     overwrite: bool = False
     create_dirs: bool = Field(default=False, alias="createDirs")
 
+    @override
     def execute(self) -> dict[str, object]:
         """Write the requested file content."""
         try:
@@ -51,5 +54,5 @@ class WriteTool(WorkspaceTool):
                 created=not existed,
                 bytes_written=len(self.content.encode("utf-8")),
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - tool failures are returned to the model as error results
             return self._error(str(exc), path=self.path)

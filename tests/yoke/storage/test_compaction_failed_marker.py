@@ -1,6 +1,6 @@
 """Failed manual compaction must release storage maintenance."""
 
-from tests.yoke.storage.test_image_codec import quiet, legacy
+from tests.yoke.storage.test_image_codec import legacy, quiet
 from yoke.agent.models import Message
 from yoke.session import SessionStore
 from yoke.session.events import SessionEventJournal

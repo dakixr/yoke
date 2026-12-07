@@ -5,14 +5,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from yoke.agent.models import Message
-from yoke.cli.backend.daemon import DaemonSessionBackend
+from yoke.cli.backend.daemon import DaemonActiveSession, DaemonSessionBackend
 from yoke.cli.config import CLIArgs
 from yoke.cli.providers.catalog import ProviderModelChoice
 from yoke.cli.render.base import Console
-from yoke.cli.backend.daemon import DaemonActiveSession
 from yoke.cli.runtime.selector.format import fit_selector_cell
-from yoke.cli.runtime.selector.ui import SelectorTableColumns
-from yoke.cli.runtime.selector.ui import select_table_item_interactive
+from yoke.cli.runtime.selector.ui import (
+    SelectorTableColumns,
+    select_table_item_interactive,
+)
 
 
 @dataclass(slots=True, frozen=True)
@@ -67,6 +68,9 @@ def _switch_model(
     console: Console,
     args: CLIArgs,
 ) -> list[Message]:
+    # Kept in the keyword signature storage QA tests call; the daemon backend
+    # owns the active session's model state.
+    del active_session
     from yoke.cli.render import print_scrollback_notice
 
     try:

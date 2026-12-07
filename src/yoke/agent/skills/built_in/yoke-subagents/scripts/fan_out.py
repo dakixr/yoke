@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 import sys
+from pathlib import Path
 
 # Multiprocessing also imports this file as __mp_main__ when spawning tool workers.
 if not __package__:
@@ -13,11 +13,25 @@ if not __package__:
 
 from pydantic import BaseModel, Field, TypeAdapter
 
-from yoke.ai import Agent, AgentObserver, BatchTask, RunConfig, build_builtin_provider
-from yoke.ai import run_many
+from yoke.ai import (
+    Agent,
+    AgentObserver,
+    BatchTask,
+    RunConfig,
+    build_builtin_provider,
+    run_many,
+)
 
-from .orchestration_support import TaskSpec, finish, log_phase, observer_for, parser
-from .orchestration_support import preflight, prepare_run, read_tools
+from .orchestration_support import (
+    TaskSpec,
+    finish,
+    log_phase,
+    observer_for,
+    parser,
+    preflight,
+    prepare_run,
+    read_tools,
+)
 
 
 class Findings(BaseModel):
@@ -115,7 +129,7 @@ async def main() -> int:
             observer=observer_for(run_dir),
             max_concurrency=args.max_concurrency,
         )
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - the script reports every failure as JSON
         payload = {"status": "error", "error": repr(error)}
     return finish(run_dir, payload)
 

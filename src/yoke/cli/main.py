@@ -7,9 +7,8 @@ import sys
 import click
 import typer
 
-from yoke.cli.main_core import _inject_prompt_flag
-from yoke.cli.main_core import build_cli_args
 from yoke.cli.main_commands import register_commands
+from yoke.cli.main_core import _inject_prompt_flag, build_cli_args
 
 app = typer.Typer(
     add_completion=False,

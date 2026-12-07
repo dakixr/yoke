@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING
 
 from yoke.cli.image_input import ImageAttachment, format_attachment_reference
 from yoke.cli.interactive.common import PromptCliState, session_busy
@@ -13,6 +13,10 @@ from yoke.cli.interactive.completion.menu import (
     register_completion_menu_key_bindings,
     selected_completion,
 )
+
+if TYPE_CHECKING:
+    from prompt_toolkit.buffer import Buffer
+    from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,15 +123,35 @@ DEFAULT_THINKING_EFFORT_VALUES: tuple[str, ...] = (
 )
 
 
-def register_prompt_toolkit_key_bindings(  # noqa: C901
-    key_bindings,
+@dataclass(frozen=True, slots=True)
+class PromptKeyActions:
+    """Callbacks the prompt-toolkit key bindings invoke."""
+
+    stop_active_turn: Callable[[], bool]
+    remove_last_image: Callable[[], None]
+    cycle_thinking_effort: Callable[[], str | None]
+    update_status: Callable[[str], None]
+    request_clipboard_paste: Callable[[Buffer, str], None]
+    open_tool_inspector: Callable[[], None] | None = None
+    open_process_inspector: Callable[[], None] | None = None
+    open_model_selector: Callable[[str], None] | None = None
+    open_tree_selector: Callable[[str], None] | None = None
+    open_queue_manager: Callable[[str], None] | None = None
+    resume_queue: Callable[[], None] | None = None
+
+
+type KeyHandler = Callable[[KeyPressEvent], None]
+
+
+def register_prompt_toolkit_key_bindings(  # noqa: PLR0913 - keyword API that the prompt app and key-binding tests call directly
+    key_bindings: KeyBindings,
     *,
     state: PromptCliState,
     stop_active_turn: Callable[[], bool],
     remove_last_image: Callable[[], None],
     cycle_thinking_effort: Callable[[], str | None],
     update_status: Callable[[str], None],
-    request_clipboard_paste: Callable[[object, str], None],
+    request_clipboard_paste: Callable[[Buffer, str], None],
     open_tool_inspector: Callable[[], None] | None = None,
     open_process_inspector: Callable[[], None] | None = None,
     open_model_selector: Callable[[str], None] | None = None,
@@ -136,18 +160,52 @@ def register_prompt_toolkit_key_bindings(  # noqa: C901
     resume_queue: Callable[[], None] | None = None,
 ) -> None:
     """Register prompt-toolkit key bindings."""
+    actions = PromptKeyActions(
+        stop_active_turn=stop_active_turn,
+        remove_last_image=remove_last_image,
+        cycle_thinking_effort=cycle_thinking_effort,
+        update_status=update_status,
+        request_clipboard_paste=request_clipboard_paste,
+        open_tool_inspector=open_tool_inspector,
+        open_process_inspector=open_process_inspector,
+        open_model_selector=open_model_selector,
+        open_tree_selector=open_tree_selector,
+        open_queue_manager=open_queue_manager,
+        resume_queue=resume_queue,
+    )
     register_completion_menu_key_bindings(key_bindings)
+    _register_submission_bindings(key_bindings, state=state, actions=actions)
+    _register_editing_bindings(key_bindings, state=state, actions=actions)
+    _register_navigation_bindings(key_bindings, actions=actions)
 
-    def bind(name: str, *, when: Callable[[], bool] | None = None):
-        def register(handler):
-            from prompt_toolkit.filters import Condition
 
-            active = Condition(when) if when is not None else True
-            for sequence in BINDINGS[name].sequences:
-                key_bindings.add(*sequence, filter=active)(handler)
-            return handler
+def _bind(
+    key_bindings: KeyBindings,
+    name: str,
+    *,
+    when: Callable[[], bool] | None = None,
+) -> Callable[[KeyHandler], KeyHandler]:
+    """Register a handler under every sequence of one ``BINDINGS`` entry."""
 
-        return register
+    def register(handler: KeyHandler) -> KeyHandler:
+        from prompt_toolkit.filters import Condition
+
+        active = Condition(when) if when is not None else True
+        for sequence in BINDINGS[name].sequences:
+            key_bindings.add(*sequence, filter=active)(handler)
+        return handler
+
+    return register
+
+
+def _register_submission_bindings(
+    key_bindings: KeyBindings,
+    *,
+    state: PromptCliState,
+    actions: PromptKeyActions,
+) -> None:
+    """Bind stopping, sending, queueing, and resuming turns."""
+    resume_queue = actions.resume_queue
 
     def queue_held() -> bool:
         # Only claim Ctrl+R while a queue is held, so it stays history search.
@@ -157,13 +215,13 @@ def register_prompt_toolkit_key_bindings(  # noqa: C901
             and (state.view.held is not None)
         )
 
-    @bind("stop")
-    def _stop_current_turn(event) -> None:
-        if stop_active_turn():
+    @_bind(key_bindings, "stop")
+    def _stop_current_turn(event: KeyPressEvent) -> None:
+        if actions.stop_active_turn():
             event.app.invalidate()
 
-    @bind("submit")
-    def _submit_prompt(event) -> None:
+    @_bind(key_bindings, "submit")
+    def _submit_prompt(event: KeyPressEvent) -> None:
         complete_state = event.current_buffer.complete_state
         completion = selected_completion(complete_state)
         if completion is not None:
@@ -174,9 +232,9 @@ def register_prompt_toolkit_key_bindings(  # noqa: C901
         state.submit_action = "steer"
         event.current_buffer.validate_and_handle()
 
-    @bind("queue")
-    def _complete_or_queue_prompt(event) -> None:
-        complete_state = getattr(event.current_buffer, "complete_state", None)
+    @_bind(key_bindings, "queue")
+    def _complete_or_queue_prompt(event: KeyPressEvent) -> None:
+        complete_state = event.current_buffer.complete_state
         completion = selected_completion(complete_state)
         if completion is not None:
             if apply_completion(event.current_buffer, completion):
@@ -185,76 +243,91 @@ def register_prompt_toolkit_key_bindings(  # noqa: C901
         state.submit_action = "queue"
         event.current_buffer.validate_and_handle()
 
-    @bind("resume", when=queue_held)
-    def _resume_queue(event) -> None:
+    @_bind(key_bindings, "resume", when=queue_held)
+    def _resume_queue(event: KeyPressEvent) -> None:
         del event
         if resume_queue is not None:
             resume_queue()
 
-    @bind("effort")
-    def _cycle_thinking_effort(event) -> None:
+
+def _register_editing_bindings(
+    key_bindings: KeyBindings,
+    *,
+    state: PromptCliState,
+    actions: PromptKeyActions,
+) -> None:
+    """Bind thinking effort, newlines, paste, and image removal."""
+
+    @_bind(key_bindings, "effort")
+    def _cycle_thinking_effort(event: KeyPressEvent) -> None:
         del event
-        effort = cycle_thinking_effort()
+        effort = actions.cycle_thinking_effort()
         state.thinking_effort = effort
         if not session_busy(state):
             return
         if effort is None:
-            update_status("Thinking effort: default")
+            actions.update_status("Thinking effort: default")
             return
-        update_status(f"Thinking effort: {effort}")
+        actions.update_status(f"Thinking effort: {effort}")
 
-    @bind("newline")
-    def _insert_newline(event) -> None:
+    @_bind(key_bindings, "newline")
+    def _insert_newline(event: KeyPressEvent) -> None:
         event.current_buffer.insert_text("\n")
 
-    @bind("paste")
-    def _paste_image_or_text(event) -> None:
+    @_bind(key_bindings, "paste")
+    def _paste_image_or_text(event: KeyPressEvent) -> None:
         text = event.app.clipboard.get_data().text
-        request_clipboard_paste(event.current_buffer, text)
+        actions.request_clipboard_paste(event.current_buffer, text)
 
-    @bind("remove_image")
-    def _remove_last_image(event) -> None:
+    @_bind(key_bindings, "remove_image")
+    def _remove_last_image(event: KeyPressEvent) -> None:
         del event
-        remove_last_image()
+        actions.remove_last_image()
 
-    @bind("tools")
-    def _open_tool_inspector(event) -> None:
+
+def _register_navigation_bindings(
+    key_bindings: KeyBindings, *, actions: PromptKeyActions
+) -> None:
+    """Bind the Ctrl+X chords that open inspectors and selectors."""
+
+    @_bind(key_bindings, "tools")
+    def _open_tool_inspector(event: KeyPressEvent) -> None:
         del event
-        if open_tool_inspector is not None:
-            open_tool_inspector()
+        if actions.open_tool_inspector is not None:
+            actions.open_tool_inspector()
 
-    @bind("processes")
-    def _open_process_inspector(event) -> None:
+    @_bind(key_bindings, "processes")
+    def _open_process_inspector(event: KeyPressEvent) -> None:
         del event
-        if open_process_inspector is not None:
-            open_process_inspector()
+        if actions.open_process_inspector is not None:
+            actions.open_process_inspector()
 
-    @bind("queue_manager")
-    def _open_queue_manager(event) -> None:
-        if open_queue_manager is None:
+    @_bind(key_bindings, "queue_manager")
+    def _open_queue_manager(event: KeyPressEvent) -> None:
+        if actions.open_queue_manager is None:
             return
-        open_queue_manager(event.current_buffer.text)
+        actions.open_queue_manager(event.current_buffer.text)
         event.current_buffer.text = "/queue"
         event.current_buffer.validate_and_handle()
 
-    @bind("model")
-    def _open_model_selector(event) -> None:
-        if open_model_selector is None:
+    @_bind(key_bindings, "model")
+    def _open_model_selector(event: KeyPressEvent) -> None:
+        if actions.open_model_selector is None:
             return
-        open_model_selector(event.current_buffer.text)
+        actions.open_model_selector(event.current_buffer.text)
         event.current_buffer.text = "/model"
         event.current_buffer.validate_and_handle()
 
-    @bind("tree")
-    def _open_session_tree(event) -> None:
-        if open_tree_selector is not None:
-            open_tree_selector(event.current_buffer.text)
+    @_bind(key_bindings, "tree")
+    def _open_session_tree(event: KeyPressEvent) -> None:
+        if actions.open_tree_selector is not None:
+            actions.open_tree_selector(event.current_buffer.text)
         event.current_buffer.text = "/tree"
         event.current_buffer.validate_and_handle()
 
 
-def _insert_mention_separator(buffer: Any) -> None:
-    after = getattr(getattr(buffer, "document", None), "text_after_cursor", "")
+def _insert_mention_separator(buffer: Buffer) -> None:
+    after = buffer.document.text_after_cursor
     if not after or (not after[0].isspace() and after[0] not in ".,;:!?)]}"):
         buffer.insert_text(" ")
 
@@ -277,7 +350,7 @@ def cycle_prompt_thinking_effort(
     return normalized_values[(index + 1) % len(normalized_values)]
 
 
-def insert_attachment_reference(buffer, attachment: ImageAttachment) -> None:
+def insert_attachment_reference(buffer: Buffer, attachment: ImageAttachment) -> None:
     """Insert an image reference token at the current cursor position."""
     reference = format_attachment_reference(attachment)
     before = buffer.document.char_before_cursor

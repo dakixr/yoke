@@ -1,8 +1,7 @@
-# ruff: noqa: D100,D103,S101
-
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import cast
 
 import httpx
@@ -10,8 +9,7 @@ import pytest
 
 from yoke.agent.models import Message
 from yoke.ai.providers.base import fork_provider
-from yoke.ai.providers.opencode_go import OpenCodeGoConfig
-from yoke.ai.providers.opencode_go import OpenCodeGoProvider
+from yoke.ai.providers.opencode_go import OpenCodeGoConfig, OpenCodeGoProvider
 
 
 def test_opencode_go_muse_spark_contributor_catalog_and_request() -> None:
@@ -296,13 +294,14 @@ def test_opencode_go_gateway_base_url_and_upstream_model_prefix(
 
 
 def test_opencode_go_register_provider_reads_gateway_environment() -> None:
-    from types import SimpleNamespace
-
     from yoke.ai.providers.opencode_go.catalog import register_provider
+    from yoke.ai.providers.plugins import ProviderPluginContext
 
     def provider_for(env: dict[str, str]) -> OpenCodeGoProvider:
         return register_provider(
-            SimpleNamespace(
+            ProviderPluginContext(
+                name="opencode-go",
+                home=Path("unused-home"),
                 env={"OPENCODE_API_KEY": "tailscale", **env},
                 model="opencode-go/deepseek-v4.1-flash",
                 session_id="s",

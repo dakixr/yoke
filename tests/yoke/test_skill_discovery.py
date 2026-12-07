@@ -5,9 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from yoke.agent.skills.discovery import builtin_skill_dir
-from yoke.agent.skills.discovery import discover_skills
-from yoke.agent.skills.discovery import load_skill
+from yoke.agent.skills.discovery import builtin_skill_dir, discover_skills, load_skill
 from yoke.agent.skills.paths import default_skill_dirs
 
 

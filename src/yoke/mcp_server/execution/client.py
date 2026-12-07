@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
-from typing import Any
+from collections.abc import Awaitable, Mapping, Sequence
+from typing import cast
 
 _address = ""
 _token = ""
@@ -16,10 +17,10 @@ def configure(address: str, token: str) -> None:
     _address, _token = address, token
 
 
-def _request(operation: str, arguments: dict[str, Any]) -> dict[str, Any]:
+def _request(operation: str, arguments: Mapping[str, object]) -> dict[str, object]:
     payload = (
         json.dumps(
-            {"token": _token, "operation": operation, "arguments": arguments}
+            {"token": _token, "operation": operation, "arguments": dict(arguments)}
         ).encode()
         + b"\n"
     )
@@ -34,23 +35,26 @@ def _request(operation: str, arguments: dict[str, Any]) -> dict[str, Any]:
         with connection.makefile("rb") as reader:
             raw = reader.readline(8 * 1024 * 1024 + 1)
     result = json.loads(raw)
-    if result.get("bridge_error"):
-        raise RuntimeError(result["bridge_error"])
-    return result
+    if not isinstance(result, dict):
+        raise RuntimeError("Bridge returned a non-object response")
+    typed = cast(dict[str, object], result)
+    if typed.get("bridge_error"):
+        raise RuntimeError(str(typed["bridge_error"]))
+    return typed
 
 
 class Result:
-    def __init__(self, payload: dict[str, Any]) -> None:
+    def __init__(self, payload: dict[str, object]) -> None:
         self.data = payload
         self.status = "ok" if payload.get("ok", True) else "error"
         self.error = payload.get("error")
 
 
 class Tools:
-    async def call(self, name: str, arguments: dict[str, Any]) -> Result:
+    async def call(self, name: str, arguments: Mapping[str, object]) -> Result:
         return Result(
             await asyncio.to_thread(
-                _request, "call", {"name": name, "arguments": arguments}
+                _request, "call", {"name": name, "arguments": dict(arguments)}
             )
         )
 
@@ -58,7 +62,7 @@ class Tools:
         self,
         server: str,
         tool: str,
-        arguments: dict[str, Any],
+        arguments: Mapping[str, object],
         *,
         schema_hash: str | None = None,
     ) -> Result:
@@ -69,18 +73,18 @@ class Tools:
                 {
                     "server": server,
                     "tool": tool,
-                    "arguments": arguments,
+                    "arguments": dict(arguments),
                     "schema_hash": schema_hash,
                 },
             )
         )
 
-    async def gather(self, calls: list[Any]) -> list[Result]:
+    async def gather(self, calls: Sequence[Awaitable[Result]]) -> list[Result]:
         return list(await asyncio.gather(*calls))
 
 
 class Output:
-    def emit(self, value: Any) -> dict[str, Any]:
+    def emit(self, value: object) -> dict[str, object]:
         result = _request("emit", {"data": value})
         print(json.dumps(result, ensure_ascii=True), flush=True)
         return result

@@ -6,26 +6,23 @@ import hashlib
 import importlib.util
 import os
 import sys
-from collections.abc import Callable
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
-from dataclasses import dataclass
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import ModuleType
-from typing import Any
-from typing import cast
 
-from yoke.ai.providers.base import ModelCatalogProvider
-from yoke.ai.providers.base import Provider
-from yoke.ai.providers.base import provider_identity
-from yoke.ai.providers.base import ProviderModelInfo
-from yoke.ai.providers.model_selection import (
-    current_model_id_from_config,
-    current_model_info_from_catalog,
-    set_config_model_from_catalog,
+from yoke.ai.providers.base import (
+    ModelCatalogProvider,
+    Provider,
+    ProviderModelInfo,
 )
 from yoke.ai.providers.model_selection import UnknownModelError
+from yoke.ai.providers.plugin_adapter import (
+    InvalidPluginProviderError,
+    adapt_plugin_provider,
+    normalize_plugin_catalog_config,
+)
 
 
 @dataclass(slots=True, frozen=True)
@@ -46,7 +43,7 @@ class LoadedProviderPlugin:
 
     name: str
     source_path: Path
-    factory: Callable[[ProviderPluginContext], Provider]
+    factory: Callable[[ProviderPluginContext], object]
     list_models: Callable[[ProviderPluginContext], list[ProviderModelInfo]] | None = (
         None
     )
@@ -68,7 +65,7 @@ class ProviderPluginDiscovery:
     failures: tuple[ProviderPluginLoadFailure, ...]
 
 
-RegisterProviderFunc = Callable[[ProviderPluginContext], Provider]
+RegisterProviderFunc = Callable[[ProviderPluginContext], object]
 ListProviderModelsFunc = Callable[[ProviderPluginContext], list[ProviderModelInfo]]
 
 
@@ -117,16 +114,16 @@ def discover_global_provider_plugins(*, home: Path) -> ProviderPluginDiscovery:
                     f"`{path}`. It is already registered by "
                     f"`{existing.source_path}`."
                 )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - a broken plugin becomes a load failure; other plugins still load
             sys.modules.pop(_provider_module_name(path), None)
             failures.append(ProviderPluginLoadFailure(source_path=path, error=str(exc)))
             continue
         plugin = LoadedProviderPlugin(
             name=normalized_name,
             source_path=path,
-            factory=cast(RegisterProviderFunc, register_provider),
+            factory=register_provider,
             list_models=(
-                cast(ListProviderModelsFunc, list_provider_models)
+                _validated_model_lister(list_provider_models)
                 if callable(list_provider_models)
                 else None
             ),
@@ -172,20 +169,31 @@ def create_custom_provider(
                 f"from `{plugin.source_path}`: {exc}"
             ) from exc
         try:
-            if not callable(getattr(provider, "complete", None)):
-                raise ValueError(
-                    f"Provider `{plugin.name}` from `{plugin.source_path}` "
-                    "is invalid. It must return an object with "
-                    "`complete(messages, tools)`."
+            adapted = adapt_plugin_provider(
+                provider,
+                name=plugin.name,
+                load_catalog=_catalog_loader(plugin, context),
+            )
+        except InvalidPluginProviderError as exc:
+            _close_plugin_object(provider)
+            raise ValueError(
+                f"Provider `{plugin.name}` from `{plugin.source_path}` "
+                "is invalid. It must return an object with "
+                "`complete(messages, tools)`."
+            ) from exc
+        except Exception:
+            _close_plugin_object(provider)
+            raise
+        try:
+            if isinstance(adapted, ModelCatalogProvider):
+                normalize_plugin_catalog_config(
+                    adapted, reasoning_effort=context.reasoning_effort
                 )
-            _attach_plugin_model_catalog(provider, plugin=plugin, context=context)
         except Exception:
             with suppress(Exception):
-                close = getattr(provider, "close", None)
-                if callable(close):
-                    close()
+                adapted.close()
             raise
-        return provider
+        return adapted
     return None
 
 
@@ -227,15 +235,13 @@ def list_custom_provider_models(
                     f"`{plugin.name}` "
                     f"from `{plugin.source_path}`: {exc}"
                 ) from exc
-        provider = plugin.factory(context)
+        provider = adapt_plugin_provider(plugin.factory(context), name=plugin.name)
         try:
             if isinstance(provider, ModelCatalogProvider):
                 return provider.list_models()
             return None
         finally:
-            close = getattr(provider, "close", None)
-            if callable(close):
-                close()
+            provider.close()
     return None
 
 
@@ -272,92 +278,40 @@ def _provider_module_name(path: Path) -> str:
     )
 
 
-def _attach_plugin_model_catalog(
-    provider: Provider,
-    *,
-    plugin: LoadedProviderPlugin,
-    context: ProviderPluginContext,
-) -> None:
-    if isinstance(provider, ModelCatalogProvider):
-        _normalize_plugin_provider_config(
-            provider,
-            provider.list_models(),
-            reasoning_effort=context.reasoning_effort,
-        )
-        return
-    if plugin.list_models is None:
-        return
-    model_catalog = plugin.list_models(replace(context, reasoning_effort=None))
-    dynamic_provider = cast(Any, provider)
-    dynamic_provider.provider_name = plugin.name
-    dynamic_provider.list_models = lambda: [
-        model.model_copy(deep=True) for model in model_catalog
-    ]
-    dynamic_provider.current_model_id = lambda: _current_plugin_model_id(provider)
-    dynamic_provider.current_model_info = lambda: _current_plugin_model_info(
-        provider, model_catalog
-    )
-    dynamic_provider.set_model = lambda model_id, reasoning_effort=None: (
-        _set_plugin_model(
-            provider,
-            model_catalog,
-            model_id,
-            reasoning_effort=reasoning_effort,
-        )
-    )
-    _normalize_plugin_provider_config(
-        provider,
-        model_catalog,
-        reasoning_effort=context.reasoning_effort,
-    )
+def _validated_model_lister(
+    list_models: Callable[[ProviderPluginContext], object],
+) -> ListProviderModelsFunc:
+    """Check a plugin catalog's item types each time it is listed."""
+
+    def validated(context: ProviderPluginContext) -> list[ProviderModelInfo]:
+        models = list_models(context)
+        if not isinstance(models, Iterable):
+            raise TypeError("list_provider_models(context) must return a list")
+        catalog: list[ProviderModelInfo] = []
+        for model in models:
+            if not isinstance(model, ProviderModelInfo):
+                raise TypeError(
+                    "list_provider_models(context) must return ProviderModelInfo items"
+                )
+            catalog.append(model)
+        return catalog
+
+    return validated
 
 
-def _normalize_plugin_provider_config(
-    provider: Provider,
-    model_catalog: list[ProviderModelInfo],
-    *,
-    reasoning_effort: str | None,
-) -> None:
-    current_model = _current_plugin_model_id(provider)
-    config = getattr(provider, "config", None)
-    if current_model is None or config is None:
-        return
-    set_config_model_from_catalog(
-        config,
-        model_catalog,
-        provider_name=provider_identity(provider).name,
-        model_id=current_model,
-        reasoning_effort=reasoning_effort,
-    )
+def _catalog_loader(
+    plugin: LoadedProviderPlugin, context: ProviderPluginContext
+) -> Callable[[], list[ProviderModelInfo]] | None:
+    list_models = plugin.list_models
+    if list_models is None:
+        return None
+    # Catalog discovery must not inherit the requested thinking effort.
+    return lambda: list_models(replace(context, reasoning_effort=None))
 
 
-def _current_plugin_model_id(provider: Provider) -> str | None:
-    return current_model_id_from_config(getattr(provider, "config", None))
-
-
-def _current_plugin_model_info(
-    provider: Provider,
-    model_catalog: list[ProviderModelInfo],
-) -> ProviderModelInfo | None:
-    return current_model_info_from_catalog(
-        getattr(provider, "config", None), model_catalog
-    )
-
-
-def _set_plugin_model(
-    provider: Provider,
-    model_catalog: list[ProviderModelInfo],
-    model_id: str,
-    *,
-    reasoning_effort: str | None = None,
-) -> None:
-    config = getattr(provider, "config", None)
-    if config is None:
-        raise ValueError("Provider does not expose a mutable config.model")
-    set_config_model_from_catalog(
-        config,
-        model_catalog,
-        provider_name=provider_identity(provider).name,
-        model_id=model_id,
-        reasoning_effort=reasoning_effort,
-    )
+def _close_plugin_object(provider: object) -> None:
+    """Close a plugin object that failed validation, keeping the original error."""
+    with suppress(Exception):
+        close = getattr(provider, "close", None)
+        if callable(close):
+            close()

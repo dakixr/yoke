@@ -44,7 +44,7 @@ def reconcile(client, app):
 def test_settle_after_idle_disconnect_and_client_secret_cleanup(
     tmp_path, monkeypatch, settled_before_close
 ):
-    state = {"threadId": "thread-a", "settled": settled_before_close}
+    state = {"threadId": "thread-a", "settled": settled_before_close, "archived": None}
     monkeypatch.setattr(module, "read_thread", lambda _: dict(state))
     app = app_for(tmp_path, RecordingProvider())
     with TestClient(app) as client:
@@ -120,7 +120,11 @@ def test_old_owner_and_missing_t3_server_cannot_settle(tmp_path, monkeypatch):
 
 
 def test_unsettle_reactivates_without_acp_load_or_resume(tmp_path, monkeypatch):
-    state = {"threadId": "t", "settled": False, "archived": False}
+    state: dict[str, str | bool | None] = {
+        "threadId": "t",
+        "settled": False,
+        "archived": False,
+    }
     monkeypatch.setattr(module, "read_thread", lambda _: dict(state))
     app = app_for(tmp_path, RecordingProvider())
     with TestClient(app) as client:
@@ -137,7 +141,7 @@ def test_unsettle_reactivates_without_acp_load_or_resume(tmp_path, monkeypatch):
             reconcile(client, app)
             assert archived(client) == timestamp
             # Neither incomplete state nor a still-archived T3 thread is active.
-            state.pop("archived")
+            state["archived"] = None
             state["settled"] = False
             reconcile(client, app)
             assert archived(client) == timestamp

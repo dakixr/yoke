@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from yoke.cli.interactive.common import PromptCliState
 from yoke.cli.backend.daemon import DaemonActiveSession
 from yoke.cli.backend.daemon.queue import load_prompt_queue_state
 from yoke.cli.backend.values import LoadedPromptQueue
+from yoke.cli.interactive.common import PromptCliState
 
 
 def queue_ensure_session(

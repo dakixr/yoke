@@ -1,8 +1,7 @@
-# ruff: noqa: D100, D101, D102, D103, S101
-
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import override
 
 import pytest
 
@@ -11,7 +10,7 @@ from yoke.agent.budget import rebind_context_manager_budget as real_rebind_budge
 from yoke.agent.loop import RuntimeAgent
 from yoke.agent.models import Message
 from yoke.agent.provider_selection import switch_agent_provider_model
-from yoke.ai.providers.base import ProviderModelInfo
+from yoke.ai.providers.base import ProviderDefaults, ProviderModelInfo
 
 
 @dataclass
@@ -20,7 +19,7 @@ class TrackingConfig:
     reasoning_effort: str | None = None
 
 
-class TrackingProvider:
+class TrackingProvider(ProviderDefaults):
     supports_image_inputs = False
     max_images_per_message = None
 
@@ -53,9 +52,15 @@ class TrackingProvider:
             )
         ]
 
+    @override
     def current_model_id(self) -> str | None:
         return self.config.model
 
+    @override
+    def current_reasoning_effort(self) -> str | None:
+        return self.config.reasoning_effort
+
+    @override
     def current_model_info(self) -> ProviderModelInfo | None:
         return self.list_models()[0]
 
@@ -63,6 +68,7 @@ class TrackingProvider:
         self.config.model = model_id
         self.config.reasoning_effort = reasoning_effort
 
+    @override
     def close(self) -> None:
         self.close_calls += 1
 

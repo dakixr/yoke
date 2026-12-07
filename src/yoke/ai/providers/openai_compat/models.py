@@ -2,14 +2,9 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel
-from pydantic import Field
-from pydantic import field_validator
+from pydantic import BaseModel, Field, field_validator
 
-from yoke.agent.models import Message
-from yoke.agent.models import MessagePhase
-from yoke.agent.models import Role
-from yoke.agent.models import ToolCall
+from yoke.agent.models import Message, MessagePhase, Role, ToolCall
 
 
 class OpenAICompatibleResponseMessage(BaseModel):

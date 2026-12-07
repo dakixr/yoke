@@ -5,16 +5,12 @@ from __future__ import annotations
 import mimetypes
 from typing import Literal
 
-from fastapi import APIRouter
-from fastapi import Depends
-from fastapi import Query
-from fastapi import Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import FileResponse
 
 from yoke.http.auth import require_auth
 from yoke.http.models.filesystem import FileListResponse
 from yoke.http.services.filesystem_service import FilesystemService
-
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 

@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
-import json
 from collections.abc import Callable
 
 import httpx
@@ -36,25 +36,27 @@ async def hold_lease(
     while True:
         try:
             handle = await asyncio.to_thread(connect_or_spawn, paths)
-            async with async_client(
-                handle.socket,
-                timeout=httpx.Timeout(10.0, read=None),
-            ) as http:
-                async with http.stream("GET", "daemon/lease", params=params) as stream:
-                    stream.raise_for_status()
-                    announced = False
-                    restarting = False
-                    async for line in stream.aiter_lines():
-                        if line.startswith("data: "):
-                            data = json.loads(line[6:])
-                            if data.get("leaseID") and not announced:
-                                announced = True
-                                if on_connect is not None:
-                                    on_connect(handle)
-                            if data.get("reason") == "restart":
-                                restarting = True
-                            if data.get("reason") == "stop":
-                                return
+            async with (
+                async_client(
+                    handle.socket,
+                    timeout=httpx.Timeout(10.0, read=None),
+                ) as http,
+                http.stream("GET", "daemon/lease", params=params) as stream,
+            ):
+                stream.raise_for_status()
+                announced = False
+                restarting = False
+                async for line in stream.aiter_lines():
+                    if line.startswith("data: "):
+                        data = json.loads(line[6:])
+                        if data.get("leaseID") and not announced:
+                            announced = True
+                            if on_connect is not None:
+                                on_connect(handle)
+                        if data.get("reason") == "restart":
+                            restarting = True
+                        if data.get("reason") == "stop":
+                            return
             if restarting:
                 # Wait for the old lifetime lock before rediscovery. An immediate
                 # probe can otherwise announce the exiting daemon as reconnected.
@@ -64,6 +66,6 @@ async def hold_lease(
                 continue
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 - keep retrying; the client must not die with the daemon
+        except Exception:  # noqa: BLE001 - the lease loop retries after any interruption
             LOGGER.debug("Daemon lease interrupted", exc_info=True)
         await asyncio.sleep(_RETRY_SECONDS)

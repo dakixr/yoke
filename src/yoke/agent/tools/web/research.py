@@ -4,21 +4,19 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from typing import ClassVar
-from typing import cast
+from typing import ClassVar, cast, override
 
-from pydantic import BaseModel
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from yoke.agent.tools.base import LocalTool
-from yoke.agent.tools.web.common import domain_for
-from yoke.agent.tools.web.common import search_terms
-from yoke.agent.tools.web.common import source_type_for
-from yoke.agent.tools.web.common import summarize_text
-from yoke.agent.tools.web.fetch import WebFetchTool
-from yoke.agent.tools.web.fetch import web_search
-from yoke.agent.tools.web.hosted import hosted_web_research
-from yoke.agent.tools.web.hosted import supports_hosted_web_search
+from yoke.agent.tools.web.common import (
+    domain_for,
+    search_terms,
+    source_type_for,
+    summarize_text,
+)
+from yoke.agent.tools.web.fetch import WebFetchTool, web_search
+from yoke.agent.tools.web.hosted import hosted_web_research, supports_hosted_web_search
 from yoke.ai.providers.base import Provider
 
 
@@ -85,21 +83,28 @@ class WebResearchTool(LocalTool):
 
     question: str = Field(min_length=1)
 
-    def _supports_parallel_in_process(self) -> bool:
+    @override
+    def supports_parallel_in_process(self) -> bool:
         """Allow concurrent requests only for provider-isolated hosted search."""
-        return supports_hosted_web_search(self._context.get("provider"))
+        provider = self._bound_provider()
+        return provider is not None and supports_hosted_web_search(provider)
 
+    def _bound_provider(self) -> Provider | None:
+        provider = self._context.get("provider")
+        return provider if isinstance(provider, Provider) else None
+
+    @override
     def execute(self) -> dict[str, object]:
         """Execute a compact search+fetch research workflow."""
-        provider = self._context.get("provider")
+        provider = self._bound_provider()
         if provider is not None and supports_hosted_web_search(provider):
             try:
                 return hosted_web_research(
                     self.question,
-                    provider=cast(Provider, provider),
+                    provider=provider,
                     cancel_requested=self._is_cancel_requested,
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001 - synthesis falls back to extracted sources
                 if self._is_cancel_requested():
                     return {"ok": False, "cancelled": True}
 
@@ -205,17 +210,15 @@ class WebResearchTool(LocalTool):
         query: str,
         sources: list[dict[str, object]],
     ) -> dict[str, object] | None:
-        provider = self._context.get("provider")
+        provider = self._bound_provider()
         if provider is None:
             return None
         try:
-            from yoke.ai import Agent
-            from yoke.ai import RunConfig
-            from yoke.ai.providers.base import Provider
+            from yoke.ai import Agent, RunConfig
 
             prompt = self._research_agent_prompt(query=query, sources=sources)
             agent = Agent(
-                provider=cast(Provider, provider),
+                provider=provider,
                 config=RunConfig(
                     root=".",
                     tools=[
@@ -235,7 +238,7 @@ class WebResearchTool(LocalTool):
                 "notes": brief.notes,
                 "sources": [source.model_dump() for source in brief.sources],
             }
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - synthesis falls back to extracted sources
             return {
                 "ok": True,
                 "answer": self._brief_from_sources(sources),
@@ -274,24 +277,22 @@ class WebResearchTool(LocalTool):
     def _fallback_sources(
         self, sources: list[dict[str, object]]
     ) -> list[dict[str, str]]:
-        fallback: list[dict[str, str]] = []
-        for source in sources:
-            fallback.append(
-                {
-                    "title": str(source.get("title") or ""),
-                    "url": str(source.get("url") or ""),
-                    "quote": summarize_text(
-                        str(
-                            source.get("searchSnippet")
-                            or source.get("summary")
-                            or source.get("evidence")
-                            or ""
-                        ),
-                        max_chars=500,
+        return [
+            {
+                "title": str(source.get("title") or ""),
+                "url": str(source.get("url") or ""),
+                "quote": summarize_text(
+                    str(
+                        source.get("searchSnippet")
+                        or source.get("summary")
+                        or source.get("evidence")
+                        or ""
                     ),
-                }
-            )
-        return fallback
+                    max_chars=500,
+                ),
+            }
+            for source in sources
+        ]
 
     def _brief_from_sources(self, sources: list[dict[str, object]]) -> str:
         usable = [source for source in sources if source.get("ok")]

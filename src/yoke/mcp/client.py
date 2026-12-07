@@ -1,29 +1,31 @@
-"""Minimal synchronous MCP stdio and Streamable HTTP clients."""
-
-# ruff: noqa: D102, E402, E501, S603, UP037
+"""Minimal synchronous MCP stdio client and transport factory."""
 
 from __future__ import annotations
-
-from collections.abc import Mapping
 
 import json
 import queue
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from contextlib import suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol, override
 
-
-from yoke.mcp.environment import server_environment
 from yoke.mcp.config import McpServerConfig
-from yoke.mcp.session import JSON, McpClientError, McpSession
-from yoke.mcp.session import McpToolInfo
+from yoke.mcp.environment import server_environment
+from yoke.mcp.session import (
+    JSON,
+    McpClientError,
+    McpSession,
+    McpToolInfo,
+    build_rpc_notification,
+    build_rpc_request,
+    extract_rpc_result,
+)
 
 if TYPE_CHECKING:
-    StreamableHttpClient: type[Any]
+    from yoke.mcp.http_client import StreamableHttpClient as StreamableHttpClient
 
 
 class StdioMcpClient(McpSession):
@@ -38,11 +40,8 @@ class StdioMcpClient(McpSession):
     ) -> None:
         super().__init__(server, root=root)
         self.base_environment = base_environment
-        self.server = server
-        self.root = root.resolve()
         self._process: subprocess.Popen[str] | None = None
-        self._next_id = 0
-        self._pending: dict[int, queue.Queue[JSON]] = {}
+        self._pending: dict[int, queue.Queue[dict[str, object]]] = {}
         self._pending_lock = threading.Lock()
         self._failure_message: str | None = None
         self._write_lock = threading.Lock()
@@ -50,6 +49,7 @@ class StdioMcpClient(McpSession):
         self._stderr_reader: threading.Thread | None = None
         self._closed = False
 
+    @override
     def _open_transport(self) -> None:
         """Start the stdio process before the shared handshake."""
         if self._process is not None:
@@ -77,59 +77,63 @@ class StdioMcpClient(McpSession):
         self._reader.start()
         self._stderr_reader.start()
 
+    @override
     def request(
         self,
         method: str,
-        params: JSON | None = None,
+        params: Mapping[str, object] | None = None,
         *,
         timeout: float,
         cancel_requested: Callable[[], bool] | None = None,
-    ) -> JSON:
+    ) -> dict[str, object]:
         """Send one JSON-RPC request and wait for a response."""
         request_id = self._allocate_id()
-        response_queue: queue.Queue[JSON] = queue.Queue(maxsize=1)
+        response_queue: queue.Queue[dict[str, object]] = queue.Queue(maxsize=1)
         with self._pending_lock:
             if self._failure_message is not None:
                 raise McpClientError(self._failure_message)
             self._pending[request_id] = response_queue
-        payload: JSON = {"jsonrpc": "2.0", "id": request_id, "method": method}
-        if params is not None:
-            payload["params"] = params
         try:
-            self._send(payload)
-            deadline = time.monotonic() + timeout
-            while True:
-                if cancel_requested is not None and cancel_requested():
-                    self.notify("notifications/cancelled", {"requestId": request_id})
-                    raise McpClientError(f"MCP request `{method}` cancelled")
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise McpClientError(f"MCP request `{method}` timed out")
-                try:
-                    response = response_queue.get(timeout=min(0.01, remaining))
-                    break
-                except queue.Empty:
-                    continue
+            self._send(build_rpc_request(request_id, method, params))
+            response = self._await_response(
+                request_id,
+                method,
+                response_queue,
+                timeout=timeout,
+                cancel_requested=cancel_requested,
+            )
         finally:
             with self._pending_lock:
                 self._pending.pop(request_id, None)
-        if "error" in response:
-            error = response["error"]
-            if isinstance(error, dict):
-                message = error.get("message")
-                raise McpClientError(str(message or error))
-            raise McpClientError(str(error))
-        result = response.get("result", {})
-        if not isinstance(result, dict):
-            raise McpClientError(f"MCP request `{method}` returned a non-object result")
-        return result
+        return extract_rpc_result(method, response)
 
-    def notify(self, method: str, params: JSON | None = None) -> None:
-        payload: JSON = {"jsonrpc": "2.0", "method": method}
-        if params is not None:
-            payload["params"] = params
-        self._send(payload)
+    def _await_response(
+        self,
+        request_id: int,
+        method: str,
+        response_queue: queue.Queue[dict[str, object]],
+        *,
+        timeout: float,
+        cancel_requested: Callable[[], bool] | None,
+    ) -> dict[str, object]:
+        deadline = time.monotonic() + timeout
+        while True:
+            if cancel_requested is not None and cancel_requested():
+                self.notify("notifications/cancelled", {"requestId": request_id})
+                raise McpClientError(f"MCP request `{method}` cancelled")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise McpClientError(f"MCP request `{method}` timed out")
+            try:
+                return response_queue.get(timeout=min(0.01, remaining))
+            except queue.Empty:
+                continue
 
+    @override
+    def notify(self, method: str, params: Mapping[str, object] | None = None) -> None:
+        self._send(build_rpc_notification(method, params))
+
+    @override
     def _close_transport(self) -> None:
         self._closed = True
         process = self._process
@@ -137,13 +141,7 @@ class StdioMcpClient(McpSession):
         if process is None:
             return
         self._fail_pending("MCP client closed")
-        if process.poll() is None:
-            process.terminate()
-        try:
-            process.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
+        self._terminate_process(process)
         for stream in (process.stdin, process.stdout, process.stderr):
             if stream is not None:
                 stream.close()
@@ -151,11 +149,17 @@ class StdioMcpClient(McpSession):
             if thread is not None and thread is not threading.current_thread():
                 thread.join(timeout=1)
 
-    def _allocate_id(self) -> int:
-        self._next_id += 1
-        return self._next_id
+    @staticmethod
+    def _terminate_process(process: subprocess.Popen[str]) -> None:
+        if process.poll() is None:
+            process.terminate()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
 
-    def _send(self, payload: JSON) -> None:
+    def _send(self, payload: Mapping[str, object]) -> None:
         process = self._process
         if process is None or process.stdin is None or process.poll() is not None:
             raise McpClientError("MCP server is not running")
@@ -173,12 +177,10 @@ class StdioMcpClient(McpSession):
                 line = process.stdout.readline()
                 if not line:
                     break
-                try:
+                with suppress(json.JSONDecodeError):
                     message = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(message, dict):
-                    self._handle_message(message)
+                    if isinstance(message, dict):
+                        self._handle_message(message)
         finally:
             self._fail_pending("MCP server stopped")
 
@@ -191,55 +193,46 @@ class StdioMcpClient(McpSession):
                 break
 
     def _fail_pending(self, message: str) -> None:
-        response = {"error": {"message": message}}
+        response: dict[str, object] = {"error": {"message": message}}
         with self._pending_lock:
             self._failure_message = message
             pending_requests = list(self._pending.values())
             self._pending.clear()
         for pending in pending_requests:
-            try:
+            with suppress(queue.Full):
                 pending.put_nowait(response)
-            except queue.Full:
-                pass
 
-    def _handle_message(self, message: JSON) -> None:
+    def _handle_message(self, message: dict[str, object]) -> None:
         message_id = message.get("id")
         if message_id is not None and ("result" in message or "error" in message):
-            if isinstance(message_id, int):
-                with self._pending_lock:
-                    pending = self._pending.get(message_id)
-                if pending is not None:
-                    try:
-                        pending.put_nowait(message)
-                    except queue.Full:
-                        pass
+            self._deliver_response(message_id, message)
             return
         method = message.get("method")
         if not isinstance(method, str):
             return
         if message_id is not None:
-            self._handle_server_request(message_id, method, message.get("params"))
-            return
-        if method == "notifications/tools/list_changed":
+            self._handle_server_request(message_id, method)
+        elif method == "notifications/tools/list_changed":
             self._tools_changed = True
 
-    def _handle_server_request(
-        self,
-        message_id: object,
-        method: str,
-        params: object,
-    ) -> None:
-        del params
+    def _deliver_response(self, message_id: object, message: dict[str, object]) -> None:
+        if not isinstance(message_id, int):
+            return
+        with self._pending_lock:
+            pending = self._pending.get(message_id)
+        if pending is not None:
+            with suppress(queue.Full):
+                pending.put_nowait(message)
+
+    def _handle_server_request(self, message_id: object, method: str) -> None:
         if method == "roots/list":
-            result = {
-                "roots": [
-                    {
-                        "uri": self.root.as_uri(),
-                        "name": self.root.name or str(self.root),
-                    }
-                ]
+            root_entry = {
+                "uri": self.root.as_uri(),
+                "name": self.root.name or str(self.root),
             }
-            self._send({"jsonrpc": "2.0", "id": message_id, "result": result})
+            self._send(
+                {"jsonrpc": "2.0", "id": message_id, "result": {"roots": [root_entry]}}
+            )
             return
         if method == "ping":
             self._send({"jsonrpc": "2.0", "id": message_id, "result": {}})
@@ -266,15 +259,15 @@ class McpClient(Protocol):
     def call_tool(
         self,
         name: str,
-        arguments: JSON,
+        arguments: Mapping[str, object],
         *,
         cancel_requested: Callable[[], bool] | None = ...,
-    ) -> JSON: ...
+    ) -> dict[str, object]: ...
 
     def close(self) -> None: ...
 
 
-def __getattr__(name: str) -> Any:
+def __getattr__(name: str) -> object:
     """Keep the historical HTTP-client import without an import cycle."""
     if name == "StreamableHttpClient":
         from yoke.mcp.http_client import StreamableHttpClient
@@ -297,3 +290,14 @@ def create_mcp_client(
 
         return StreamableHttpClient(server, root=root)
     raise McpClientError(f"MCP transport `{server.transport}` is not supported yet")
+
+
+__all__ = [
+    "JSON",
+    "McpClient",
+    "McpClientError",
+    "McpToolInfo",
+    "StdioMcpClient",
+    "StreamableHttpClient",
+    "create_mcp_client",
+]

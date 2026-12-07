@@ -2,23 +2,23 @@
 
 from __future__ import annotations
 
+from collections import deque
+from contextlib import nullcontext
+from copy import deepcopy
+from typing import override
+
+import pytest
+from pydantic import BaseModel
+
 from tests.yoke.loop.request_state_support import (
     capture_request_state,
     provider_request_state,
 )
-
-from collections import deque
-from contextlib import nullcontext
-from copy import deepcopy
-
-from pydantic import BaseModel
-import pytest
-
 from yoke.agent.compaction import COMPACTION_SUMMARY_PROMPT, CompactionPolicy
 from yoke.agent.models import Message, TokenUsage, ToolCall, ToolFunction
 from yoke.agent.tools import LocalTool
 from yoke.agent_runs import AgentRunRegistry
-from yoke.ai.providers.base import ProviderError
+from yoke.ai.providers.base import ProviderDefaults, ProviderError
 from yoke.ai.providers.usage_context import current_usage_metric_context
 from yoke.ai.sdk import Agent, Image, RunConfig, Skill
 
@@ -32,6 +32,7 @@ class Evidence(LocalTool):
     description = "Read a fixed test fixture."
     execute_in_process = True
 
+    @override
     def execute(self):
         return {"ok": True, "evidence": "fixture says 42"}
 
@@ -97,7 +98,7 @@ def _capture_request_state(monkeypatch):
     capture_request_state(monkeypatch)
 
 
-class RecordingProvider:
+class RecordingProvider(ProviderDefaults):
     provider_name = "fixture"
     max_images_per_message = None
 

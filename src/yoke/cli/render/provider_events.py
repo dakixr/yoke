@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from yoke.cli.render.base import truncate_cli_text
 from yoke.agent.activity import activity_status_for_event
+from yoke.cli.render.base import truncate_cli_text
 
 PROVIDER_WARNING_STYLE = "#f0a030"
 

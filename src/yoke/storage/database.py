@@ -11,22 +11,30 @@ through the writer so it sees its own uncommitted rows.
 
 from __future__ import annotations
 
-import os
 import hashlib
+import os
 import sqlite3
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
-from weakref import WeakValueDictionary, proxy
 from typing import Literal, cast
+from weakref import WeakValueDictionary, proxy
 
 from yoke.storage.schema import (
     DatabaseError as DatabaseError,
+)
+from yoke.storage.schema import (
     SchemaTooNewError as SchemaTooNewError,
+)
+from yoke.storage.schema import (
     check_schema,
     migrate_schema,
+)
+from yoke.storage.schema import (
     migrations as migrations,
+)
+from yoke.storage.schema import (
     schema_version as schema_version,
 )
 
@@ -35,6 +43,12 @@ BUSY_TIMEOUT_MS = 5_000
 
 class _Connection(sqlite3.Connection):
     """Allow a weak callback reference without a connection/callback cycle."""
+
+
+class _ThreadReader(threading.local):
+    """This thread's query-only connection, opened on first read."""
+
+    connection: sqlite3.Connection | None = None
 
 
 class Database:
@@ -61,7 +75,7 @@ class Database:
         self._owner: int | None = None
         self._depth = 0
         self._callbacks: list[tuple[int, Callable[[], None]]] = []
-        self._local = threading.local()
+        self._local = _ThreadReader()
         self._pid = os.getpid()
         self._closed = False
         self._writer = self._connect()
@@ -156,7 +170,7 @@ class Database:
         compact_batch(self, limit=2, nonblocking=True)
 
     @contextmanager
-    def write_nowait(self) -> Iterator[sqlite3.Connection]:
+    def write_nowait(self) -> Generator[sqlite3.Connection]:
         """Attempt idle work without queuing behind another writer."""
         if not self._lock.acquire(blocking=False):
             error = sqlite3.OperationalError("Idle writer is busy")
@@ -179,7 +193,7 @@ class Database:
         )
 
     @contextmanager
-    def write(self) -> Iterator[sqlite3.Connection]:
+    def write(self) -> Generator[sqlite3.Connection]:
         """Run one serialized write transaction, joining an open one on this thread."""
         self._check_process()
         with self._lock:
@@ -214,13 +228,13 @@ class Database:
         for callback in callbacks:
             try:
                 callback()
-            except Exception as exc:  # noqa: BLE001 - re-raised after the loop
+            except Exception as exc:  # noqa: BLE001 - close every resource, then re-raise the first failure
                 failure = failure or exc
         if failure is not None:
             raise failure
 
     @contextmanager
-    def _savepoint(self) -> Iterator[None]:
+    def _savepoint(self) -> Generator[None]:
         name = f"yoke_{self._depth}"
         level = self._depth
         self._writer.execute(f"SAVEPOINT {name}")
@@ -249,7 +263,7 @@ class Database:
         callback()
 
     @contextmanager
-    def stream_read(self) -> Iterator[sqlite3.Connection]:
+    def stream_read(self) -> Generator[sqlite3.Connection]:
         """Own a streaming snapshot independently of this thread's short reads.
 
         A suspended iterator must not lend its snapshot to later tasks on the
@@ -268,7 +282,7 @@ class Database:
             connection.close()
 
     @contextmanager
-    def read(self) -> Iterator[sqlite3.Connection]:
+    def read(self) -> Generator[sqlite3.Connection]:
         """Read one consistent committed snapshot (or this thread's open write)."""
         if self.in_write():
             yield self._writer
@@ -286,7 +300,7 @@ class Database:
                 connection.execute("COMMIT")
 
     def _reader(self) -> sqlite3.Connection:
-        connection = getattr(self._local, "connection", None)
+        connection = self._local.connection
         if connection is None:
             connection = self._connect(query_only=True)
             self._local.connection = connection
@@ -301,7 +315,7 @@ class Database:
         with self._lock:
             self._writer.close()
             self._closed = True
-        reader = getattr(self._local, "connection", None)
+        reader = self._local.connection
         if reader is not None:
             reader.close()
             self._local.connection = None

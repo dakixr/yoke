@@ -3,19 +3,25 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass
-from dataclasses import field
-from typing import Any
-from typing import cast
-from typing import Literal
+from dataclasses import dataclass, field
+from typing import Literal, assert_never
 
+from yoke._json import is_json_dict
 from yoke.agent.models import Message
+from yoke.ai.providers.codex.events import (
+    FunctionCallOutputItem,
+    MessageOutputItem,
+    OtherOutputItem,
+    parse_output_item,
+)
 
 type ContinuityMode = Literal[
     "visible_input",
     "previous_response_id",
     "encrypted_replay",
 ]
+
+type ResponseItem = dict[str, object]
 
 
 @dataclass(slots=True)
@@ -26,11 +32,11 @@ class CodexResponseChain:
     response_account_id: str | None = None
     response_auth_profile: str | None = None
     retained_request_payload: dict[str, object] | None = None
-    retained_input_items: list[dict[str, Any]] = field(default_factory=list)
-    retained_visible_items: list[dict[str, Any]] = field(default_factory=list)
+    retained_input_items: list[ResponseItem] = field(default_factory=list)
+    retained_visible_items: list[ResponseItem] = field(default_factory=list)
     pending_response_id: str | None = None
-    pending_output_items: list[dict[str, Any]] = field(default_factory=list)
-    prepared_input_items: list[dict[str, Any]] = field(default_factory=list)
+    pending_output_items: list[ResponseItem] = field(default_factory=list)
+    prepared_input_items: list[ResponseItem] = field(default_factory=list)
     prepared_mode: ContinuityMode = "visible_input"
     # Why the request could not continue the previous response, for logs only.
     # Holds key names, positions, and item types, never content.
@@ -62,8 +68,7 @@ class CodexResponseChain:
             return prepared
 
         incremental_items = strip_list_prefix(
-            current_input,
-            self.retained_visible_items,
+            current_input, self.retained_visible_items
         )
         if incremental_items is None:
             self.prepared_reason = history_divergence(
@@ -90,7 +95,7 @@ class CodexResponseChain:
         self,
         *,
         response_id: str | None,
-        output_items: list[dict[str, Any]],
+        output_items: list[ResponseItem],
     ) -> None:
         """Stage parsed response state until the provider accepts the response."""
         self.pending_response_id = response_id
@@ -180,17 +185,15 @@ class CodexResponseChain:
         ):
             return "selected_auth_profile_changed"
         changed = changed_request_properties(self.retained_request_payload, payload)
-        if changed:
-            return "request_changed:" + ",".join(changed)
-        return None
+        return "request_changed:" + ",".join(changed) if changed else None
 
 
-def output_items_from_message(message: Message) -> list[dict[str, Any]]:
+def output_items_from_message(message: Message) -> list[ResponseItem]:
     """Build replayable Responses output items when a stream omits snapshots."""
-    items: list[dict[str, Any]] = []
+    items: list[ResponseItem] = []
     text = message.text_content()
     if text:
-        item: dict[str, Any] = {
+        item: ResponseItem = {
             "type": "message",
             "role": "assistant",
             "content": [{"type": "output_text", "text": text}],
@@ -211,34 +214,37 @@ def output_items_from_message(message: Message) -> list[dict[str, Any]]:
 
 
 def visible_items_from_output(
-    output_items: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
+    output_items: list[ResponseItem],
+) -> list[ResponseItem]:
     """Project raw output into the visible items produced from Yoke messages."""
-    visible: list[dict[str, Any]] = []
-    for item in output_items:
-        item_type = item.get("type")
-        if item_type == "message":
-            content = [
-                {"type": "output_text", "text": part.get("text") or ""}
-                for part in item.get("content") or []
-                if isinstance(part, dict)
-                and part.get("type") in {"output_text", "text"}
-            ]
-            visible.append(
-                {
-                    "role": item.get("role") or "assistant",
-                    "content": content,
-                }
-            )
-        elif item_type == "function_call":
-            visible.append(
-                {
-                    "type": "function_call",
-                    "call_id": item.get("call_id") or item.get("id") or "",
-                    "name": item.get("name") or "",
-                    "arguments": item.get("arguments") or "{}",
-                }
-            )
+    visible: list[ResponseItem] = []
+    for raw_item in output_items:
+        parsed = parse_output_item(raw_item)
+        match parsed:
+            case MessageOutputItem(role=role, texts=texts):
+                visible.append(
+                    {
+                        "role": role,
+                        "content": [
+                            {"type": "output_text", "text": text} for text in texts
+                        ],
+                    }
+                )
+            case FunctionCallOutputItem(
+                call_id=call_id, name=name, arguments=arguments
+            ):
+                visible.append(
+                    {
+                        "type": "function_call",
+                        "call_id": call_id,
+                        "name": name,
+                        "arguments": arguments or "{}",
+                    }
+                )
+            case OtherOutputItem():
+                pass
+            case _:
+                assert_never(parsed)
     return visible
 
 
@@ -254,15 +260,15 @@ def changed_request_properties(
     )
 
 
-def history_divergence(
-    items: list[dict[str, Any]], retained: list[dict[str, Any]]
-) -> str:
+def history_divergence(items: list[ResponseItem], retained: list[ResponseItem]) -> str:
     """Describe where input stopped extending retained history, without content."""
     if len(retained) > len(items):
         return f"history_shorter:{len(items)}<{len(retained)}"
     index = next(
         position
-        for position, (current, previous) in enumerate(zip(items, retained))
+        for position, (current, previous) in enumerate(
+            zip(items, retained, strict=False)
+        )
         if current != previous
     )
     item = items[index]
@@ -270,17 +276,20 @@ def history_divergence(
     return f"history_diverged:{index}/{len(retained)}:{kind}"
 
 
-def strip_list_prefix(items: list[Any], prefix: list[Any]) -> list[Any] | None:
+def strip_list_prefix[T](items: list[T], prefix: list[T]) -> list[T] | None:
     """Return items after an exact prefix, or None when it is not a prefix."""
-    if len(prefix) > len(items):
-        return None
-    if items[: len(prefix)] != prefix:
+    if len(prefix) > len(items) or items[: len(prefix)] != prefix:
         return None
     return items[len(prefix) :]
 
 
-def _input_items(payload: dict[str, object]) -> list[dict[str, Any]] | None:
+def _input_items(payload: dict[str, object]) -> list[ResponseItem] | None:
     value = payload.get("input")
-    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+    if not isinstance(value, list):
         return None
-    return cast(list[dict[str, Any]], value)
+    items: list[ResponseItem] = []
+    for item in value:
+        if not is_json_dict(item):
+            return None
+        items.append(item)
+    return items

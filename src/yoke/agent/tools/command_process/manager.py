@@ -13,23 +13,20 @@ from pathlib import Path
 from yoke.agent.tools.command_process import admission
 from yoke.agent.tools.command_process.agent_runs import prepare_launch
 from yoke.agent.tools.command_process.coordination import acquired, check_cancelled
-from yoke.agent.tools.python_env import prepare_python_env
-from yoke.agent.tools.shell import build_shell_command
-from yoke.agent_runs.context import Binding
-from yoke.ai.providers.usage_attribution import attribute_subprocess_environment
 from yoke.agent.tools.command_process.output import CompletedCommandProcess
-from yoke.agent.tools.command_process.process import _ManagedCommandProcess
+from yoke.agent.tools.command_process.process import ManagedCommandProcess
 from yoke.agent.tools.command_process.types import (
     MAX_COMPLETED_PROCESS_COUNT,
     MAX_PROCESS_COUNT,
     CancelRequested,
     CommandProcessOutputPage,
-    CommandProcessResult,
     CommandProcessSnapshot,
-    clamp_exec_yield_time,
-    clamp_write_yield_time,
 )
+from yoke.agent.tools.python_env import prepare_python_env
+from yoke.agent.tools.shell import build_shell_command
 from yoke.agent_runs import AgentRunRegistry
+from yoke.agent_runs.context import Binding
+from yoke.ai.providers.usage_attribution import attribute_subprocess_environment
 
 ProcessChangeListener = Callable[[], None]
 
@@ -37,14 +34,14 @@ ProcessChangeListener = Callable[[], None]
 class CommandProcessManager:
     """Own and expose command processes for one live agent runtime."""
 
-    _managed_process_factory = _ManagedCommandProcess
+    _managed_process_factory = ManagedCommandProcess
 
     def __init__(self, *, base_environment: Mapping[str, str] | None = None) -> None:
         self.agent_runs = AgentRunRegistry()
         self._lock = threading.RLock()
         self._spawn_lock = threading.Lock()
         self._next_session_id = random.SystemRandom().randrange(1_000, 100_000)
-        self._processes: dict[int, _ManagedCommandProcess] = {}
+        self._processes: dict[int, ManagedCommandProcess] = {}
         self._completed: deque[CompletedCommandProcess] = deque(
             maxlen=MAX_COMPLETED_PROCESS_COUNT
         )
@@ -86,86 +83,6 @@ class CommandProcessManager:
             self._closed = True
         self.close()
 
-    def exec_command(
-        self,
-        *,
-        command: str,
-        cwd: Path,
-        tty: bool,
-        yield_time_ms: int,
-        shell: str | None,
-        login: bool,
-        cancel_requested: CancelRequested | None,
-    ) -> CommandProcessResult:
-        """Start a command and return output or a live session reference."""
-        managed = self._spawn(command, cwd, tty, shell, login)
-        result = managed.wait_and_consume(
-            clamp_exec_yield_time(yield_time_ms),
-            cancel_requested=cancel_requested,
-        )
-        if result.session_id is None:
-            self._complete(managed.session_id)
-        else:
-            self._mark_background(managed.session_id)
-        return result
-
-    def exec_argv(
-        self,
-        *,
-        argv: list[str],
-        display_command: str,
-        cwd: Path,
-        env: dict[str, str],
-        tty: bool = False,
-        yield_time_ms: int,
-        timeout_seconds: int | None,
-        cancel_requested: CancelRequested | None,
-    ) -> CommandProcessResult:
-        """Start an argv command without shell quoting or interpretation."""
-        managed = self._spawn(
-            display_command,
-            cwd,
-            tty,
-            None,
-            True,
-            argv=argv,
-            env=env,
-            timeout_seconds=timeout_seconds,
-        )
-        result = managed.wait_and_consume(
-            clamp_exec_yield_time(yield_time_ms),
-            cancel_requested=cancel_requested,
-        )
-        if result.session_id is None:
-            self._complete(managed.session_id)
-        else:
-            self._mark_background(managed.session_id)
-        return result
-
-    def write_stdin(
-        self,
-        *,
-        session_id: int,
-        chars: str,
-        yield_time_ms: int | None,
-        cancel_requested: CancelRequested | None,
-    ) -> CommandProcessResult:
-        """Write to or poll a live command session."""
-        managed = self._get(session_id)
-        if chars:
-            try:
-                managed.write(chars)
-            except (BrokenPipeError, OSError):
-                if managed.process.poll() is None:
-                    raise
-        result = managed.wait_and_consume(
-            clamp_write_yield_time(yield_time_ms, has_input=bool(chars)),
-            cancel_requested=cancel_requested,
-        )
-        if result.session_id is None:
-            self._complete(session_id)
-        return result
-
     def snapshots(self) -> list[CommandProcessSnapshot]:
         """Return stable non-consuming snapshots, oldest first."""
         with self._lock:
@@ -204,13 +121,13 @@ class CommandProcessManager:
             )
         with process.condition:
             return (
-                process._snapshot_locked(include_output=False),
+                process.snapshot_locked(include_output=False),
                 process.output.page(after_seq=after_seq, limit=limit, exact=True),
             )
 
     def _retained_process(
         self, session_id: int
-    ) -> _ManagedCommandProcess | CompletedCommandProcess:
+    ) -> ManagedCommandProcess | CompletedCommandProcess:
         with self._lock:
             if self._closed:
                 raise RuntimeError("Command process manager is closed")
@@ -237,12 +154,12 @@ class CommandProcessManager:
         cancel_requested: CancelRequested | None = None,
     ) -> int:
         """Write stdin without consuming process output."""
-        managed = self._get(session_id)
+        managed = self.get_process(session_id)
         return managed.write(chars, cancel_requested=cancel_requested)
 
     def interrupt(self, session_id: int) -> None:
         """Send the manager's portable interrupt signal to one live process."""
-        managed = self._get(session_id)
+        managed = self.get_process(session_id)
         managed.interrupt()
 
     def terminate(self, session_id: int) -> None:
@@ -251,7 +168,7 @@ class CommandProcessManager:
         if isinstance(managed, CompletedCommandProcess):
             return
         managed.terminate()
-        self._complete(session_id)
+        self.complete(session_id)
 
     def completion_events(self) -> list[CommandProcessSnapshot]:
         """Return retained background completions for runtime-local delivery."""
@@ -286,7 +203,7 @@ class CommandProcessManager:
         for process in processes:
             try:
                 process.terminate()
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001 - close every resource, then re-raise the first failure
                 if first_error is None:
                     first_error = exc
                 continue
@@ -314,7 +231,7 @@ class CommandProcessManager:
         first_error: BaseException | None = None
         try:
             self.terminate_all()
-        except BaseException as exc:
+        except BaseException as exc:  # noqa: BLE001 - close every resource, then re-raise the first failure
             first_error = exc
         if first_error is None:
             self.agent_runs.close()
@@ -343,7 +260,7 @@ class CommandProcessManager:
         self._next_session_id += 1
         return session_id
 
-    def _spawn(
+    def spawn(
         self,
         command: str,
         cwd: Path,
@@ -355,13 +272,13 @@ class CommandProcessManager:
         env: dict[str, str] | None = None,
         timeout_seconds: int | None = None,
         cancel_requested: CancelRequested | None = None,
-    ) -> _ManagedCommandProcess:
+    ) -> ManagedCommandProcess:
         values = argv if argv is not None else [command, shell or ""]
         if any("\x00" in value for value in values):
             raise ValueError("Process arguments must not contain NUL characters")
         with acquired(self._spawn_lock, cancel_requested):
             self._prune()
-            managed: _ManagedCommandProcess | None = None
+            managed: ManagedCommandProcess | None = None
             master_fd: int | None = None
             slave_fd: int | None = None
             launch_binding: Binding | None = None
@@ -395,21 +312,10 @@ class CommandProcessManager:
                         on_change=self._notify,
                         timeout_seconds=timeout_seconds,
                     )
-                    if launch_binding is None:
-                        pass  # Reporting outage, child SDK admission remains mandatory.
-                    elif launch_binding.registry is self.agent_runs:
-                        # A shell can exit while its owned descendants still run.
-                        # Retire authority after existing tree cleanup, not shell exit.
-                        self.agent_runs.watch_launch(
-                            launch_binding.token,
-                            lambda owned=managed: 0 if owned.closed else None,
-                        )
-                    else:
-                        with suppress(Exception):
-                            launch_binding.attach(process.pid)
-                        self.agent_runs.watch_remote_launch(
-                            lambda owned=managed: owned.closed, launch_binding.revoke
-                        )
+                    if launch_binding is not None:
+                        self._watch_launch(launch_binding, managed, process.pid)
+                    # Without a binding (reporting outage), child SDK admission
+                    # remains mandatory.
                     self._processes[session_id] = managed
                     managed.start_readers()
             except BaseException:
@@ -419,7 +325,7 @@ class CommandProcessManager:
                 if managed is not None:
                     try:
                         managed.terminate()
-                    except BaseException:
+                    except BaseException:  # noqa: BLE001 - failed cleanup stays owned for a later retry
                         # Keep failed cleanup owned by the manager for a later retry.
                         pass
                     else:
@@ -434,6 +340,21 @@ class CommandProcessManager:
         self._notify()
         return managed
 
+    def _watch_launch(
+        self, binding: Binding, managed: ManagedCommandProcess, pid: int
+    ) -> None:
+        """Retire a launch binding's authority once its process tree is gone."""
+        if binding.registry is self.agent_runs:
+            # A shell can exit while its owned descendants still run.
+            # Retire authority after existing tree cleanup, not shell exit.
+            self.agent_runs.watch_launch(
+                binding.token, lambda: 0 if managed.closed else None
+            )
+            return
+        with suppress(Exception):
+            binding.attach(pid)
+        self.agent_runs.watch_remote_launch(lambda: managed.closed, binding.revoke)
+
     def _prune(self) -> None:
         with self._lock:
             if self._closed:
@@ -445,20 +366,20 @@ class CommandProcessManager:
                 key=lambda process: (not process.finished, process.last_used_at),
             )
         if oldest.finished:
-            self._complete(oldest.session_id)
+            self.complete(oldest.session_id)
         else:
             raise RuntimeError(
                 "Process capacity reached; finish work or use process_cancel before starting another process"
             )
 
-    def _get(self, session_id: int) -> _ManagedCommandProcess:
+    def get_process(self, session_id: int) -> ManagedCommandProcess:
         with self._lock:
             managed = self._processes.get(session_id)
         if managed is None:
             raise ValueError(f"Unknown command session ID {session_id}")
         return managed
 
-    def _mark_background(self, session_id: int) -> None:
+    def mark_background(self, session_id: int) -> None:
         with self._lock:
             if session_id in self._processes:
                 self._background_session_ids.add(session_id)
@@ -480,7 +401,7 @@ class CommandProcessManager:
             self._dropped_completion_events += 1
         self._completion_events.append(event)
 
-    def _complete(self, session_id: int) -> None:
+    def complete(self, session_id: int) -> None:
         with self._lock:
             managed = self._processes.get(session_id)
             if managed is None:

@@ -6,8 +6,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from yoke.http.models.common import ApiModel
-from yoke.http.models.common import LocationInfo
+from yoke.http.models.common import ApiModel, LocationInfo
 
 
 class McpToolInfo(ApiModel):

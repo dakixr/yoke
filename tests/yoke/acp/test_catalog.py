@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -44,9 +45,16 @@ def test_complete_ready_inventory_defaults_and_reasoning(
         )
         try:
             params = {"directory": str(workspace)}
-            providers = await native.data("GET", "provider", params=params)
+            providers = cast(
+                list[dict[str, Any]],
+                await native.data("GET", "provider", params=params),
+            )
+            assert isinstance(providers, list)
             ready = {provider["id"] for provider in providers if provider["ready"]}
-            models = await native.data("GET", "model", params=params)
+            models = cast(
+                list[dict[str, Any]], await native.data("GET", "model", params=params)
+            )
+            assert isinstance(models, list)
             expected = {
                 f"{model['provider']}:{model['id']}": model
                 for model in models
@@ -93,7 +101,7 @@ def test_complete_ready_inventory_defaults_and_reasoning(
                 assert catalog[model_id]["defaultReasoningEffort"] == expected_default
                 assert catalog[model_id]["images"] == model["capabilities"]["images"]
                 assert (
-                    catalog[model_id]["contextWindowTokens"]
+                    catalog[model_id].get("contextWindowTokens")
                     == model["contextWindowTokens"]
                 )
                 agent.remember(
@@ -108,7 +116,9 @@ def test_complete_ready_inventory_defaults_and_reasoning(
                     catalog,
                     default,
                 )
-                options = {option["id"]: option for option in agent.options("fixture")}
+                options: dict[str, Any] = {
+                    str(option["id"]): option for option in agent.options("fixture")
+                }
                 assert {item["value"] for item in options["model"]["options"]} == set(
                     expected
                 )

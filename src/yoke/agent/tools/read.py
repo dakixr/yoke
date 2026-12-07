@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import os
+from typing import override
 
 from pydantic import Field
 
-from yoke.agent.truncate import DEFAULT_MAX_BYTES
-from yoke.agent.truncate import format_size
-from yoke.agent.truncate import truncate_head
+from yoke.agent.truncate import DEFAULT_MAX_BYTES, format_size, truncate_head
 
 from .base import WorkspaceTool
 
@@ -47,6 +46,7 @@ class ReadTool(WorkspaceTool):
     offset: int | None = Field(default=None, ge=1)
     limit: int | None = Field(default=None, ge=1)
 
+    @override
     def execute(self) -> dict[str, object]:
         """Read the file and return its content with metadata."""
         try:
@@ -111,5 +111,5 @@ class ReadTool(WorkspaceTool):
             if next_offset is not None:
                 result["next_offset"] = next_offset
             return result
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - tool failures are returned to the model as error results
             return self._error(str(exc), path=self.path)

@@ -1,31 +1,77 @@
 """MCP server manager used by yoke tools and CLI commands."""
 
-# ruff: noqa: E501
-
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
-
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Generator, Iterable, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
 
-from yoke.mcp.client import JSON
-from yoke.mcp.client import create_mcp_client
-from yoke.mcp.client import McpClient
-from yoke.mcp.client import McpClientError
-from yoke.mcp.client import McpToolInfo
-from yoke.mcp.config import McpConfig
-from yoke.mcp.config import McpServerConfig
-from yoke.mcp.config import load_mcp_config
-from yoke.mcp.config import McpSessionPolicy
-from yoke.mcp.config import server_supports_tool
-from yoke.mcp.inspection import matches_server
-from yoke.mcp.inspection import matches_tool
+from yoke.mcp.client import (
+    JSON,
+    McpClient,
+    McpClientError,
+    McpToolInfo,
+    create_mcp_client,
+)
+from yoke.mcp.config import (
+    McpConfig,
+    McpServerConfig,
+    McpSessionPolicy,
+    compact_tool_schema,
+    load_mcp_config,
+    server_supports_tool,
+)
 from yoke.mcp.results import project_tool_result
-from yoke.mcp.inspection import tool_summary
+
+_SUPPORTED_CLIENT_TRANSPORTS = frozenset({"stdio", "streamable-http", "http"})
+
+
+@dataclass(slots=True, frozen=True)
+class _ServerInspection:
+    name: str
+    transport: str
+    enabled: bool
+    status: str
+    tools: tuple[dict[str, object], ...] = ()
+    error: str | None = None
+    truncated: bool | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        entry: dict[str, object] = {
+            "name": self.name,
+            "transport": self.transport,
+            "enabled": self.enabled,
+            "status": self.status,
+            "tools": list(self.tools),
+        }
+        if self.error is not None:
+            entry["error"] = self.error
+        if self.truncated is not None:
+            entry["truncated"] = self.truncated
+        return entry
+
+
+def _matches_server(server: McpServerConfig, needle: str | None) -> bool:
+    return needle is None or needle in server.name.lower()
+
+
+def _matches_tool(tool: McpToolInfo, needle: str | None) -> bool:
+    return needle is None or (
+        needle in tool.name.lower() or needle in tool.description.lower()
+    )
+
+
+def _tool_summary(tool: McpToolInfo, *, include_schema: bool) -> dict[str, object]:
+    description = " ".join(tool.description.split())
+    if len(description) > 240:
+        description = description[:239].rstrip() + "…"
+    summary: dict[str, object] = {"name": tool.name, "description": description}
+    schema = compact_tool_schema(tool.input_schema, include_schema=include_schema)
+    if schema is not None:
+        summary["input_schema"] = schema
+    return summary
 
 
 class McpManager:
@@ -83,23 +129,11 @@ class McpManager:
 
     def close(self) -> None:
         """Close all active clients."""
-        first_error: BaseException | None = None
         with self._config_lock:
             with self._clients_lock:
                 self._closed = True
                 server_names = tuple(self._clients)
-            for server_name in server_names:
-                with self._server_lock(server_name):
-                    client = self._pop_client(server_name)
-                    if client is None:
-                        continue
-                    try:
-                        client.close()
-                    except BaseException as exc:
-                        if first_error is None:
-                            first_error = exc
-        if first_error is not None:
-            raise first_error
+            self._close_clients(server_names)
 
     def refresh_config(self) -> str | None:
         """Reload configuration, returning a diagnostic without changing it on failure."""
@@ -111,67 +145,61 @@ class McpManager:
             return None
         try:
             refreshed = self._config_loader()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - config reload reports failures as diagnostics
             return f"MCP config reload failed: {exc}"
         if refreshed == self.config:
             return None
-
         previous = {server.name: server for server in self.config.servers}
         current = {server.name: server for server in refreshed.servers}
         with self._clients_lock:
-            client_names = tuple(self._clients)
-        changed = [
-            name for name in client_names if previous.get(name) != current.get(name)
-        ]
-        first_error: Exception | None = None
-        for server_name in sorted(changed):
-            with self._server_lock(server_name):
-                client = self._pop_client(server_name)
-                if client is None:
-                    continue
-                try:
-                    client.close()
-                except Exception as exc:
-                    if first_error is None:
-                        first_error = exc
+            changed = sorted(
+                name
+                for name in self._clients
+                if previous.get(name) != current.get(name)
+            )
+        close_error: Exception | None = None
+        try:
+            self._close_clients(changed)
+        except Exception as exc:  # noqa: BLE001 - config reload reports close failures as diagnostics
+            close_error = exc
         self.config = refreshed
-        if first_error is not None:
+        if close_error is not None:
             return (
-                f"MCP config reloaded, but closing an old client failed: {first_error}"
+                f"MCP config reloaded, but closing an old client failed: {close_error}"
             )
         return None
 
+    def _close_clients(self, server_names: Iterable[str]) -> None:
+        """Close every named client, then raise the first close failure."""
+        first_error: BaseException | None = None
+        for server_name in server_names:
+            try:
+                self._close_one_client(server_name)
+            except BaseException as exc:  # noqa: BLE001 - close every client before re-raising the first failure
+                if first_error is None:
+                    first_error = exc
+        if first_error is not None:
+            raise first_error
+
+    def _close_one_client(self, server_name: str) -> None:
+        with self._server_lock(server_name):
+            client = self._pop_client(server_name)
+            if client is not None:
+                client.close()
+
     def status_text(self, server_name: str | None = None) -> str:
         """Return human-readable MCP status."""
-        payload = self.inspect(server=server_name)
-        if not payload.get("ok"):
-            return str(payload.get("error", "MCP error"))
-        servers = payload.get("servers")
-        if not isinstance(servers, list) or not servers:
+        entries, error = self._inspect_entries(server=server_name)
+        if error is not None:
+            return error
+        if not entries:
             paths = (
                 ", ".join(str(path) for path in self.config.paths) or "no config files"
             )
             return f"MCP: no enabled servers ({paths})"
-        lines = [f"MCP: {len(servers)} server(s)"]
-        for item in servers:
-            if not isinstance(item, dict):
-                continue
-            item = cast(dict[str, object], item)
-            status = item.get("status", "unknown")
-            name = item.get("name", "unknown")
-            tools = item.get("tools", [])
-            tool_count = len(tools) if isinstance(tools, list) else 0
-            error = item.get("error")
-            suffix = f" — {error}" if error else ""
-            lines.append(f"  {name}: {status}, {tool_count} tool(s){suffix}")
-            if isinstance(tools, list):
-                for tool in tools[:25]:
-                    if isinstance(tool, dict):
-                        description = str(tool.get("description") or "").strip()
-                        description = f" — {description}" if description else ""
-                        lines.append(f"    - {tool.get('name')}{description}")
-                if len(tools) > 25:
-                    lines.append(f"    ... {len(tools) - 25} more")
+        lines = [f"MCP: {len(entries)} server(s)"]
+        for entry in entries:
+            lines.extend(_format_status_entry(entry))
         return "\n".join(lines)
 
     def inspect(
@@ -182,72 +210,82 @@ class McpManager:
         include_schemas: bool = False,
     ) -> dict[str, object]:
         """Inspect configured servers and compact tool metadata."""
-        reload_error = self.refresh_config()
-        if reload_error is not None:
-            return {
-                "ok": False,
-                "error": reload_error,
-                "config_paths": [str(path) for path in self.config.paths],
-            }
-        selected = self._selected_servers(server)
-        if server is not None and not selected:
-            return {
-                "ok": False,
-                "error": f"Unknown or disabled MCP server: {server}",
-            }
-        needle = query.lower().strip() if query else None
-        servers: list[dict[str, object]] = []
-        for config in selected:
-            server_matches_query = matches_server(config, needle)
-            entry: dict[str, object] = {
-                "name": config.name,
-                "transport": config.transport,
-                "enabled": config.enabled,
-                "status": "configured",
-            }
-            if config.transport not in {"stdio", "streamable-http", "http"}:
-                entry.update(
-                    {
-                        "status": "unsupported",
-                        "error": f"transport `{config.transport}` is not supported yet",
-                        "tools": [],
-                    }
-                )
-                servers.append(entry)
-                continue
-            try:
-                server_lock = self._acquire_configured_server(config)
-                if server_lock is None:
-                    raise McpClientError(
-                        f"MCP server configuration changed during inspection: {config.name}"
-                    )
-                try:
-                    tools = [
-                        tool
-                        for tool in self._client(config).list_tools()
-                        if server_supports_tool(config, tool.name)
-                        and (server_matches_query or matches_tool(tool, needle))
-                    ]
-                finally:
-                    server_lock.release()
-                entry.update(
-                    {
-                        "status": "ready",
-                        "tools": [
-                            tool_summary(tool, include_schema=include_schemas)
-                            for tool in tools[:100]
-                        ],
-                        "truncated": len(tools) > 100,
-                    }
-                )
-            except Exception as exc:
-                entry.update({"status": "error", "error": str(exc), "tools": []})
-            servers.append(entry)
+        entries, error = self._inspect_entries(
+            server=server, query=query, include_schemas=include_schemas
+        )
+        if error is not None:
+            payload: dict[str, object] = {"ok": False, "error": error}
+            if server is None or error.startswith("MCP config reload"):
+                payload["config_paths"] = [str(path) for path in self.config.paths]
+            return payload
         return {
             "ok": True,
-            "servers": servers,
+            "servers": [entry.to_dict() for entry in entries],
             "config_paths": [str(path) for path in self.config.paths],
         }
+
+    def _inspect_entries(
+        self,
+        *,
+        server: str | None = None,
+        query: str | None = None,
+        include_schemas: bool = False,
+    ) -> tuple[list[_ServerInspection], str | None]:
+        reload_error = self.refresh_config()
+        if reload_error is not None:
+            return [], reload_error
+        selected = self._selected_servers(server)
+        if server is not None and not selected:
+            return [], f"Unknown or disabled MCP server: {server}"
+        needle = query.lower().strip() if query else None
+        return [
+            self._inspect_one(config, needle=needle, include_schemas=include_schemas)
+            for config in selected
+        ], None
+
+    def _inspect_one(
+        self,
+        config: McpServerConfig,
+        *,
+        needle: str | None,
+        include_schemas: bool,
+    ) -> _ServerInspection:
+        if config.transport not in _SUPPORTED_CLIENT_TRANSPORTS:
+            return _ServerInspection(
+                name=config.name,
+                transport=config.transport,
+                enabled=config.enabled,
+                status="unsupported",
+                error=f"transport `{config.transport}` is not supported yet",
+            )
+        server_matches = _matches_server(config, needle)
+        try:
+            with self._lease_configured_server(config):
+                tools = [
+                    tool
+                    for tool in self._client(config).list_tools()
+                    if server_supports_tool(config, tool.name)
+                    and (server_matches or _matches_tool(tool, needle))
+                ]
+        except Exception as exc:  # noqa: BLE001 - one broken server cannot hide the others
+            return _ServerInspection(
+                name=config.name,
+                transport=config.transport,
+                enabled=config.enabled,
+                status="error",
+                error=str(exc),
+            )
+        return _ServerInspection(
+            name=config.name,
+            transport=config.transport,
+            enabled=config.enabled,
+            status="ready",
+            tools=tuple(
+                _tool_summary(tool, include_schema=include_schemas)
+                for tool in tools[:100]
+            ),
+            truncated=len(tools) > 100,
+        )
 
     def call_tool(
         self,
@@ -258,78 +296,73 @@ class McpManager:
         cancel_requested: Callable[[], bool] | None = None,
     ) -> dict[str, object]:
         """Call a configured MCP server tool and compact the result."""
-        config, server_lock, reload_error = self._acquire_server(server)
-        if reload_error is not None:
-            return {"ok": False, "error": reload_error}
-        if config is None:
-            return {
-                "ok": False,
-                "error": f"Unknown or disabled MCP server: {server}",
-            }
         try:
-            if server_lock is None:  # pragma: no cover - config and lock are paired
-                raise McpClientError(f"MCP server lock unavailable: {server}")
-            if config.transport not in {"stdio", "streamable-http", "http"}:
-                return {
-                    "ok": False,
-                    "error": f"MCP transport `{config.transport}` is not supported yet",
-                }
-            if not server_supports_tool(config, tool):
-                return {
-                    "ok": False,
-                    "error": f"MCP tool is disabled: {server}/{tool}",
-                }
-            client = self._client(config)
-            known_tools = {item.name for item in client.list_tools()}
-            if tool not in known_tools:
-                return {
-                    "ok": False,
-                    "error": f"Unknown MCP tool: {server}/{tool}",
-                }
-            result = client.call_tool(
-                tool,
-                arguments,
-                cancel_requested=cancel_requested,
-            )
-        except Exception as exc:
+            with self._lease_server(server) as config:
+                if config.transport not in _SUPPORTED_CLIENT_TRANSPORTS:
+                    return {
+                        "ok": False,
+                        "error": f"MCP transport `{config.transport}` is not supported yet",
+                    }
+                if not server_supports_tool(config, tool):
+                    return {
+                        "ok": False,
+                        "error": f"MCP tool is disabled: {server}/{tool}",
+                    }
+                client = self._client(config)
+                if tool not in {item.name for item in client.list_tools()}:
+                    return {"ok": False, "error": f"Unknown MCP tool: {server}/{tool}"}
+                result = client.call_tool(
+                    tool, arguments, cancel_requested=cancel_requested
+                )
+        except Exception as exc:  # noqa: BLE001 - MCP failures are tool results, not crashes
             return {"ok": False, "error": str(exc)}
-        finally:
-            if server_lock is not None:
-                server_lock.release()
         return project_tool_result(result, server=server, tool=tool)
 
     def list_configured_tools(
         self, server: McpServerConfig, *, force: bool = False
     ) -> tuple[McpToolInfo, ...]:
         """Return all tools advertised by a configured server."""
-        config, server_lock, reload_error = self._acquire_server(server.name)
-        if reload_error is not None:
-            raise McpClientError(reload_error)
-        if config is None:
-            raise McpClientError(f"Unknown or disabled MCP server: {server.name}")
-        if config.transport not in {"stdio", "streamable-http", "http"}:
-            if server_lock is not None:
-                server_lock.release()
-            return ()
-        if server_lock is None:  # pragma: no cover - config and lock are paired
-            raise McpClientError(f"MCP server lock unavailable: {server.name}")
-        try:
+        with self._lease_server(server.name) as config:
+            if config.transport not in _SUPPORTED_CLIENT_TRANSPORTS:
+                return ()
             return tuple(self._client(config).list_tools(force=force))
-        finally:
-            server_lock.release()
 
     @contextmanager
     def server_client(
         self, name: str, *, tool: str | None = None
-    ) -> Iterator[tuple[McpServerConfig, McpClient]]:
+    ) -> Generator[tuple[McpServerConfig, McpClient]]:
         """Lease a configured client through schema validation and dispatch."""
-        config, lock, error = self._acquire_server(name)
-        if error or config is None or lock is None:
-            raise ValueError(error or "Unknown or disabled MCP server")
         try:
-            if tool is not None and not server_supports_tool(config, tool):
-                raise ValueError(f"MCP tool is disabled: {name}/{tool}")
-            yield config, self._client(config)
+            with self._lease_server(name) as config:
+                if tool is not None and not server_supports_tool(config, tool):
+                    raise ValueError(f"MCP tool is disabled: {name}/{tool}")
+                yield config, self._client(config)
+        except McpClientError as exc:
+            raise ValueError(str(exc)) from exc
+
+    @contextmanager
+    def _lease_server(self, name: str) -> Generator[McpServerConfig]:
+        config, lock, reload_error = self._acquire_server(name)
+        if reload_error is not None:
+            raise McpClientError(reload_error)
+        if config is None or lock is None:
+            raise McpClientError(f"Unknown or disabled MCP server: {name}")
+        try:
+            yield config
+        finally:
+            lock.release()
+
+    @contextmanager
+    def _lease_configured_server(self, config: McpServerConfig) -> Generator[None]:
+        current, lock, error = self._acquire_server(config.name)
+        if error is not None or current != config or lock is None:
+            if lock is not None:
+                lock.release()
+            raise McpClientError(
+                f"MCP server configuration changed during inspection: {config.name}"
+            )
+        try:
+            yield
         finally:
             lock.release()
 
@@ -347,19 +380,8 @@ class McpManager:
                 lock = self._server_lock(name)
                 if lock.acquire(blocking=False):
                     return config, lock, None
-            # Wait without holding the config lock, then revalidate configuration.
             with lock:
                 pass
-
-    def _acquire_configured_server(
-        self, config: McpServerConfig
-    ) -> threading.Lock | None:
-        current, lock, error = self._acquire_server(config.name)
-        if error is not None or current != config:
-            if lock is not None:
-                lock.release()
-            return None
-        return lock
 
     def _client(self, server: McpServerConfig) -> McpClient:
         with self._clients_lock:
@@ -394,13 +416,25 @@ class McpManager:
             return self._server_unlocked(name)
 
     def _server_unlocked(self, name: str) -> McpServerConfig | None:
-        for server in self.config.enabled_servers:
-            if server.name == name:
-                return server
-        return None
+        return next(
+            (server for server in self.config.enabled_servers if server.name == name),
+            None,
+        )
 
     def _selected_servers(self, server: str | None) -> tuple[McpServerConfig, ...]:
         if server is None:
             return self.servers
         found = self._server(server)
         return () if found is None else (found,)
+
+
+def _format_status_entry(entry: _ServerInspection) -> list[str]:
+    suffix = f" — {entry.error}" if entry.error else ""
+    lines = [f"  {entry.name}: {entry.status}, {len(entry.tools)} tool(s){suffix}"]
+    for tool in entry.tools[:25]:
+        description = str(tool.get("description") or "").strip()
+        detail = f" — {description}" if description else ""
+        lines.append(f"    - {tool.get('name')}{detail}")
+    if len(entry.tools) > 25:
+        lines.append(f"    ... {len(entry.tools) - 25} more")
+    return lines

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from pathlib import Path
+from typing import override
 
 import pytest
 from typer.testing import CliRunner
@@ -125,11 +126,9 @@ def test_sqlite_full_rolls_back_append_and_retained_index(tmp_path, monkeypatch)
     from contextlib import contextmanager
 
     from yoke.agent.models import ConversationEntry, Message
-    from yoke.session import SessionTreeIndex
 
     store = SessionStore(tmp_path, migrate=True)
     record = store.save("s", [Message.user("saved")])
-    index = SessionTreeIndex(record.conversation_entries, record.leaf_id)
     before = record.model_copy(deep=True)
     entry = ConversationEntry(
         kind="assistant", message=Message.assistant("unsaved"), parent_id=record.leaf_id
@@ -146,16 +145,13 @@ def test_sqlite_full_rolls_back_append_and_retained_index(tmp_path, monkeypatch)
 
     monkeypatch.setattr(store.database, "write", full_on_commit)
     with pytest.raises(sqlite3.OperationalError, match="disk is full"):
-        store.save_tree_delta(
+        store.save_indexed_tree_navigation(
             "s",
             existing_record=record,
-            tree_index=index,
             leaf_id=entry.id,
-            appended_entries=[entry],
+            appended_entries=(entry,),
         )
     assert record == before
-    assert index.leaf_id == before.leaf_id
-    assert index.active_entries() == before.conversation_entries
     assert store.load("s") == before
 
 
@@ -214,6 +210,7 @@ def test_backup_disk_full_leaves_database_and_previous_backup_untouched(
     connect = sqlite3.connect
 
     class FullConnection(sqlite3.Connection):
+        @override
         def backup(self, *args, **kwargs):
             raise sqlite3.OperationalError("database or disk is full")
 

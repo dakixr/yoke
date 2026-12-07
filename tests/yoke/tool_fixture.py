@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pytest
 
-
 LOCAL_TOOL_FILES = {
     "agent/test_tool_result_projection.py",
     "loop/test_agent_runtime_core.py",

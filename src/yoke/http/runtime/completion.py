@@ -6,19 +6,25 @@ import asyncio
 import logging
 from collections.abc import Callable
 from concurrent.futures import Future
-from typing import TypeVar
+from contextlib import suppress
+from typing import TYPE_CHECKING
 
 from yoke.http.runtime.reaper import retire_resource
 
+if TYPE_CHECKING:
+    from yoke.agent.loop.agent import RuntimeAgent
+    from yoke.http.runtime.turns import TurnOutcome
+
+type RetireAgent = Callable[[RuntimeAgent | None], object]
+
 LOGGER = logging.getLogger(__name__)
-T = TypeVar("T")
 
 
 def retain_cancelled_worker(
-    worker: Future[T],
+    worker: Future[TurnOutcome],
     *,
     loop: asyncio.AbstractEventLoop,
-    retire_agent: Callable[[object | None], object],
+    retire_agent: RetireAgent,
     release_slot: Callable[[], None],
     release_resources: Callable[[], None] | None = None,
     completed: Callable[[], None] | None = None,
@@ -38,7 +44,7 @@ def retain_cancelled_worker(
             if completed is not None:
                 completed()
 
-    def worker_completed(done: Future[T]) -> None:
+    def worker_completed(done: Future[TurnOutcome]) -> None:
         cleanup: object = None
         try:
             try:
@@ -47,7 +53,7 @@ def retain_cancelled_worker(
                 LOGGER.exception("HTTP controller worker did not return.")
                 agent = None
             else:
-                agent = getattr(outcome, "agent", None)
+                agent = outcome.agent
             try:
                 cleanup = retire_agent(agent)
             except BaseException:
@@ -60,16 +66,15 @@ def retain_cancelled_worker(
                 else:
                     release_owned()
             finally:
-                try:
+                # A closed loop has no admission lane to release.
+                with suppress(RuntimeError):
                     loop.call_soon_threadsafe(release_slot)
-                except RuntimeError:
-                    pass  # A closed loop has no admission lane to release.
 
     worker.add_done_callback(worker_completed)
 
 
 def _retry_retirement(
-    retire_agent: Callable[[object | None], object], agent: object | None
+    retire_agent: RetireAgent, agent: RuntimeAgent | None
 ) -> Future[None]:
     """Do not acknowledge completion when cleanup ownership transfer failed."""
     transferred = False

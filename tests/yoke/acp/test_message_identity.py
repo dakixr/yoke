@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -20,7 +19,22 @@ class Transcript:
     def __init__(self) -> None:
         self.updates: list[dict[str, Any]] = []
 
-    async def update(self, session_id: str, update: dict[str, Any]) -> None:
+    async def request_permission(
+        self,
+        session_id: str,
+        tool_call: dict[str, object],
+        options: list[s.PermissionOption],
+    ) -> s.RequestPermissionResponse:
+        return s.RequestPermissionResponse.model_validate(
+            {"outcome": {"outcome": "cancelled"}}
+        )
+
+    async def create_elicitation(
+        self, message: str, mode: s.ElicitationFormSessionMode
+    ) -> s.CreateElicitationResponse:
+        return s.CancelElicitationResponse(action="cancel")
+
+    async def session_update(self, session_id: str, update: dict[str, Any]) -> None:
         notification = s.SessionNotification.model_validate(
             {"sessionId": session_id, "update": update}
         )
@@ -65,8 +79,8 @@ def test_replay_preserves_boundaries_and_native_ids_across_reloads() -> None:
             message("user-3", "user", "Correction"),
         ]
         first, restored = Transcript(), Transcript()
-        await replay_history("session", history, first.update)
-        await replay_history("session", history, restored.update)
+        await replay_history("session", history, first.session_update)
+        await replay_history("session", history, restored.session_update)
         assert first.updates == restored.updates
         assert [(mid, text) for _, mid, text in first.messages()] == [
             ("user-1", "Work for 8h"),
@@ -84,7 +98,7 @@ def test_live_commentary_has_boundaries_without_intervening_tools() -> None:
     async def scenario() -> None:
         transcript = Transcript()
         agent = YokeAcpAgent(NativeClient("http://fixture", "unused"))
-        agent.on_connect(SimpleNamespace(session_update=transcript.update))
+        agent.on_connect(transcript)
         tools = ToolCallProjector()
         try:
             for input_id, iteration in [("first", 1), ("first", 2), ("steered", 1)]:
@@ -126,7 +140,7 @@ def test_settled_answer_uses_the_same_ids_as_history_replay(monkeypatch) -> None
         monkeypatch.setattr(native, "messages", messages)
         live, restored = Transcript(), Transcript()
         agent = YokeAcpAgent(native)
-        agent.on_connect(SimpleNamespace(session_update=live.update))
+        agent.on_connect(live)
         tools = ToolCallProjector()
 
         async def forward(kind: str, data: dict[str, Any]) -> None:
@@ -134,7 +148,7 @@ def test_settled_answer_uses_the_same_ids_as_history_replay(monkeypatch) -> None
 
         try:
             await native.final_answer("session", "input", forward)
-            await replay_history("session", history, restored.update)
+            await replay_history("session", history, restored.session_update)
             assert [(mid, text) for _, mid, text in live.messages()] == [
                 ("answer-1", "First. More."),
                 ("answer-2", "Second."),
@@ -178,7 +192,7 @@ def test_paged_long_history_keeps_every_message_after_reload() -> None:
         try:
             transcript = Transcript()
             await replay_history(
-                "session", await native.messages("session"), transcript.update
+                "session", await native.messages("session"), transcript.session_update
             )
             assert pages == [0, 200, 400]
             assert len(transcript.messages()) == len(history)

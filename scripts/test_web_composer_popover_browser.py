@@ -5,7 +5,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
 from pathlib import Path
 from threading import Thread
-
+from typing import override
 
 playwright_api = import_module("playwright.sync_api")
 sync_playwright = playwright_api.sync_playwright
@@ -16,7 +16,8 @@ ASSETS = Path(__file__).resolve().parents[1] / "src/yoke/web/assets"
 class QuietHandler(SimpleHTTPRequestHandler):
     """Serve web assets without request logs."""
 
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002, D102
+    @override
+    def log_message(self, format: str, *args: object) -> None:
         return
 
 

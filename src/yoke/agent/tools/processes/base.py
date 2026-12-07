@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import atexit
 from pathlib import Path
-from typing import Any, ClassVar, Literal, cast
+from typing import ClassVar, Literal, cast
 
 from pydantic import ConfigDict, Field
 
 from yoke.agent.tools.base import LocalTool, WorkspaceTool
-from yoke.agent.tools.context import ToolRuntimeContext
-from yoke.session.workspace import require_workspace
 from yoke.agent.tools.command_process import (
     CommandProcessManager,
     command_completion_event_id,
@@ -19,6 +17,7 @@ from yoke.agent.tools.command_process.coordination import (
     ProcessOperationCancelled,
 )
 from yoke.agent.tools.command_process.types import DEFAULT_MAX_OUTPUT_TOKENS
+from yoke.agent.tools.context import ToolRuntimeContext
 from yoke.agent.tools.processes.cursor import ProcessPosition, encode_cursor
 from yoke.agent.tools.processes.models import (
     DEFAULT_EXEC_WAIT_MS,
@@ -27,6 +26,7 @@ from yoke.agent.tools.processes.models import (
     ProcessReadRequest,
 )
 from yoke.agent.tools.processes.observation import read_processes
+from yoke.session.workspace import require_workspace
 
 _FALLBACK_MANAGER = CommandProcessManager()
 atexit.register(_FALLBACK_MANAGER.close)
@@ -61,7 +61,7 @@ class ManagedCommandTool(LocalTool):
 
     def _read_one(
         self, cursor: ProcessPosition, wait_ms: int, max_output_tokens: int | None
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         # Execution/input allow smaller singleton pages than public batch reads.
         request = ProcessReadRequest.model_construct(
             sessions=[
@@ -79,9 +79,9 @@ class ManagedCommandTool(LocalTool):
         read = read_processes(
             self._manager(), request, cancel_requested=self._is_cancel_requested
         )
-        result: dict[str, Any] = {**read["items"][0], "reason": read["reason"]}
+        result: dict[str, object] = {**read["items"][0], "reason": read["reason"]}
         if read.get("cancelled"):
-            result.update(ok=False, cancelled=True, error=read["error"])
+            result.update(ok=False, cancelled=True, error=read.get("error"))
         if result.get("running") is False:
             self._mark_completion_seen(cursor.session_id)
         return result
@@ -145,10 +145,10 @@ class ManagedExecutionTool(ManagedCommandTool, WorkspaceTool):
         argv: list[str] | None = None,
         env: dict[str, str] | None = None,
         timeout_seconds: int | None = None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         manager = self._manager()
         try:
-            managed = manager._spawn(
+            managed = manager.spawn(
                 command,
                 cwd,
                 tty,
@@ -161,7 +161,7 @@ class ManagedExecutionTool(ManagedCommandTool, WorkspaceTool):
             )
         except ProcessOperationCancelled:
             return self._cancelled_result()
-        manager._mark_background(managed.session_id)
+        manager.mark_background(managed.session_id)
         result = self._read_one(
             ProcessPosition(session_id=managed.session_id),
             self._execution_wait_ms(),

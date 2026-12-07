@@ -7,20 +7,21 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from yoke.cli.backend.daemon import DaemonActiveSession
 
-from yoke.cli.backend.connection import DaemonRequestError, SessionConnection
-from yoke.cli.backend.models import PendingPrompt
-from yoke.cli.backend.daemon.images import upload_message_images
 from pathlib import Path
+
+from yoke.cli.backend.connection import DaemonRequestError, SessionConnection
+from yoke.cli.backend.daemon.images import upload_message_images
+from yoke.cli.backend.models import PendingPrompt
 from yoke.cli.backend.values import LoadedPromptQueue, PromptQueueRevisionConflict
 from yoke.cli.image_input import ImageAttachment
 from yoke.http.models.prompt import (
-    PromptAttachment,
     PromptAdmissionRequest,
+    PromptAttachment,
     PromptInput,
     QueueDeliveryOperation,
-    QueueOperation,
     QueueMoveAfterOperation,
     QueueMoveToStartOperation,
+    QueueOperation,
     QueuePatchRequest,
     QueuePausedOperation,
     QueueRemoveOperation,
@@ -63,12 +64,11 @@ class DaemonPromptQueue:
             )
             for item in data.items
         ]
-        loaded = LoadedPromptQueue(
+        return LoadedPromptQueue(
             prompts,
             [ImageAttachment(Path(path)) for path in data.pending_images],
             data.revision,
         )
-        return loaded
 
     def commit(
         self,

@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, Awaitable, Callable
 
 from pydantic import Field
 
 from yoke.mcp_server.execution.models import Request
 
-Dispatch = Callable[..., Awaitable[dict[str, Any]]]
+Dispatch = Callable[..., Awaitable[dict[str, object]]]
 
 
 class SearchThenRead(Request):
@@ -28,7 +28,7 @@ class WorkspaceSnapshot(Request):
 
 async def search_then_read(
     request: SearchThenRead, dispatch: Dispatch
-) -> dict[str, Any]:
+) -> dict[str, object]:
     search = await dispatch(
         "rg",
         {
@@ -39,37 +39,45 @@ async def search_then_read(
     )
     if not search.get("ok"):
         return {"ok": False, "recipe_version": 1, "search": search, "reads": []}
-    output = search.get("output", [])
-    reads = []
-    seen: set[str] = set()
-    if isinstance(output, list):
-        for match in output:
-            if not isinstance(match, dict):
-                continue
-            path = match.get("path") or match.get("file")
-            line = match.get("line_number") or match.get("line") or 1
-            if not isinstance(path, str) or path in seen:
-                continue
-            seen.add(path)
-            start = max(1, int(line) - request.context_lines)
-            reads.append(
-                await dispatch(
-                    "read_file",
-                    {
-                        "path": path,
-                        "offset": start,
-                        "limit": request.context_lines * 2 + 1,
-                    },
-                )
+    targets = _first_match_per_file(search.get("output"), request.max_files)
+    reads: list[dict[str, object]] = []
+    for path, line in targets:
+        start = max(1, line - request.context_lines)
+        reads.append(
+            await dispatch(
+                "read_file",
+                {
+                    "path": path,
+                    "offset": start,
+                    "limit": request.context_lines * 2 + 1,
+                },
             )
-            if len(reads) >= request.max_files:
-                break
+        )
     return {"ok": True, "recipe_version": 1, "search": search, "reads": reads}
+
+
+def _first_match_per_file(output: object, max_files: int) -> list[tuple[str, int]]:
+    if not isinstance(output, list):
+        return []
+    targets: list[tuple[str, int]] = []
+    seen: set[str] = set()
+    for match in output:
+        if not isinstance(match, dict):
+            continue
+        path = match.get("path") or match.get("file")
+        raw_line = match.get("line_number") or match.get("line") or 1
+        if not isinstance(path, str) or path in seen:
+            continue
+        seen.add(path)
+        targets.append((path, int(raw_line) if isinstance(raw_line, int) else 1))
+        if len(targets) >= max_files:
+            break
+    return targets
 
 
 async def snapshot(
     root: Path, request: WorkspaceSnapshot, dispatch: Dispatch
-) -> dict[str, Any]:
+) -> dict[str, object]:
     paths = list(dict.fromkeys(["AGENTS.md", *request.paths]))
     reads = await asyncio.gather(
         *(dispatch("read_file", {"path": path, "limit": 100}) for path in paths)
@@ -89,11 +97,11 @@ async def snapshot(
         git.kill()
         await git.wait()
         raise
-    result = {
+    result: dict[str, object] = {
         "ok": True,
         "recipe_version": 1,
         "root": str(root),
-        "reads": reads,
+        "reads": list(reads),
         "git": {
             "exit_code": git.returncode,
             "output": stdout.decode(errors="replace")[:16000],

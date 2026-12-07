@@ -1,16 +1,14 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
-from typing import Any
 
 if TYPE_CHECKING:
-    from yoke.cli.config import CLIArgs
-    from yoke.cli.main import app
-    from yoke.cli.main import main
     from yoke.cli.backend.startup import run_daemon_cli as run_cli
+    from yoke.cli.config import CLIArgs
+    from yoke.cli.main import app, main
 
 
-def __getattr__(name: str) -> Any:  # noqa: ANN401
+def __getattr__(name: str) -> object:
     """Load CLI exports only when callers request them."""
     if name == "CLIArgs":
         from yoke.cli.config import CLIArgs

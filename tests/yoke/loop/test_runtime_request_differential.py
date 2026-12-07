@@ -6,7 +6,7 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import cast, override
 
 import pytest
 
@@ -24,7 +24,7 @@ from yoke.agent.models import (
 from yoke.agent.session_tree import SessionTree
 from yoke.agent.skills.models import ActiveSkill, SkillSpec
 from yoke.agent.tools import LocalTool
-from yoke.ai.providers.base import ProviderError
+from yoke.ai.providers.base import ProviderDefaults, ProviderError
 from yoke.ai.providers.codex.cache import PromptCacheConfig, build_prompt_cache_key
 from yoke.ai.providers.usage_context import current_usage_metric_context
 
@@ -40,6 +40,7 @@ class EchoTool(LocalTool):
     execute_in_process = True
     value: str
 
+    @override
     def execute(self) -> dict[str, object]:
         """Return the supplied value."""
         return {"ok": True, "value": self.value}
@@ -61,7 +62,7 @@ def _calls(*values: str) -> Message:
     )
 
 
-class RecordingProvider:
+class RecordingProvider(ProviderDefaults):
     """Record the exact provider boundary and return scripted completions."""
 
     max_images_per_message = 50
@@ -76,6 +77,10 @@ class RecordingProvider:
         self.config = SimpleNamespace(
             model="oracle", reasoning_effort=None, prompt_cache_key="oracle-session"
         )
+
+    @override
+    def current_model_id(self) -> str | None:
+        return self.config.model
 
     def complete(
         self, messages: list[Message], tools: list[dict[str, object]]

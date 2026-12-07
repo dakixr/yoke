@@ -2,14 +2,14 @@
 
 import json
 from pathlib import Path
-from yoke.agent.models import Message
-from threading import Lock, Event
+from threading import Event, Lock
 
 from yoke.agent.loop import RuntimeAgent
+from yoke.agent.models import Message
 from yoke.cli.backend.models import PendingPrompt
 from yoke.cli.interactive.common import PromptCliState
-from yoke.cli.interactive.queue.mutations import queue_prompt_submission
 from yoke.cli.interactive.prompt.rendering import build_prompt_toolbar
+from yoke.cli.interactive.queue.mutations import queue_prompt_submission
 
 from .terminal_daemon_support import terminal as terminal
 from .test_started_turn_queue_view import HeldProvider
@@ -89,8 +89,9 @@ def test_cli_steer_uses_daemon_delivery_without_interrupt(
     terminal, tmp_path, monkeypatch
 ):
     from unittest.mock import Mock
-    from yoke.cli.backend.values import ActiveSessionRef
+
     from yoke.cli.backend.session_view import SessionViewStore
+    from yoke.cli.backend.values import ActiveSessionRef
     from yoke.cli.interactive.prompt.control import create_prompt_toolkit_control
 
     backend = terminal.backend("steer-delivery", root=tmp_path)
@@ -155,8 +156,10 @@ def test_queue_http_never_holds_the_toolbar_lock(terminal, tmp_path, monkeypatch
 
 def test_steer_overtakes_an_earlier_ordinary_queue_item(terminal, tmp_path):
     from unittest.mock import MagicMock
+
     from yoke.cli.backend.values import ActiveSessionRef
     from yoke.cli.interactive.prompt.control import create_prompt_toolkit_control
+
     from .test_steering_differential import SteeringProvider
 
     provider = SteeringProvider()
@@ -211,8 +214,9 @@ def test_stop_does_not_fence_a_different_local_input_waiting_in_queue(
 ):
     from threading import Thread
     from unittest.mock import MagicMock
-    from yoke.cli.backend.values import ActiveSessionRef
+
     from yoke.cli.backend.session_view import SessionViewStore
+    from yoke.cli.backend.values import ActiveSessionRef
     from yoke.cli.interactive.prompt.control import create_prompt_toolkit_control
 
     backend = terminal.backend("stop-identity", root=tmp_path)
@@ -238,14 +242,15 @@ def test_stop_does_not_fence_a_different_local_input_waiting_in_queue(
         },
         {"state": "running", "revision": 1, "inputID": "remote"},
     )
+    from yoke.cli.interactive.common import Running
+
     stop_event = Event()
     state = PromptCliState(
         messages=[],
         pending_prompts=[],
         view=store.view,
         active_turn_id=1,
-        active_stop_request=stop_event,
-        worker=Thread(),
+        phase=Running(turn_id=1, worker=Thread(), stop_event=stop_event),
     )
     state.rendering_inputs[1] = "local"
     targeted, finished = [], Event()

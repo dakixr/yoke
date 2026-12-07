@@ -1,7 +1,5 @@
 """Tests for the live command-process inspector."""
 
-# ruff: noqa: D103, S101
-
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -14,14 +12,15 @@ from yoke.agent.tools.command_process.types import (
 from yoke.cli.interactive.command_host import CommandCallbacks
 from yoke.cli.interactive.commands import handle_slash_command
 from yoke.cli.interactive.process_commands import _safe_text
-from yoke.cli.interactive.process_inspector import ProcessInspectorState
-from yoke.cli.interactive.process_inspector.render import (
+from yoke.cli.interactive.process_inspector import (
+    ProcessInspectorState,
     render_view_html,
 )
 from yoke.cli.render import build_console
 
 from .support import CaptureStream
-from .terminal_daemon_support import terminal as terminal, session_for
+from .terminal_daemon_support import session_for
+from .terminal_daemon_support import terminal as terminal
 
 
 def _snapshot(
@@ -50,7 +49,7 @@ def test_process_inspector_renders_process_metadata_and_safe_output(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(
-        "yoke.cli.interactive.process_inspector.render.terminal_size",
+        "yoke.cli.interactive.two_pane.terminal_size",
         lambda: (120, 32),
     )
     processes = [

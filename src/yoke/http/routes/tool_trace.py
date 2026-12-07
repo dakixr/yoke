@@ -4,17 +4,15 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter
-from fastapi import Depends
-from fastapi import Query
-from fastapi import Request
+from fastapi import APIRouter, Depends, Query, Request
 
 from yoke.http.auth import require_auth
-from yoke.http.models.tool_trace import ToolCallListResponse
-from yoke.http.models.tool_trace import ToolCallResponse
-from yoke.http.models.tool_trace import ToolOutputResponse
+from yoke.http.models.tool_trace import (
+    ToolCallListResponse,
+    ToolCallResponse,
+    ToolOutputResponse,
+)
 from yoke.http.services.tool_trace_service import ToolTraceService
-
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 

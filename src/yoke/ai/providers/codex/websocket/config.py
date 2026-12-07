@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import ssl
+from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Protocol
 from urllib.parse import urlparse, urlunparse
 
 from yoke._tls import tls_verification_enabled
@@ -21,6 +22,7 @@ from yoke.ai.providers.codex.subscription import (
 
 if TYPE_CHECKING:
     from yoke.ai.providers.codex.websocket.provider import CodexProvider
+    from yoke.ai.providers.plugins import ProviderPluginContext
 
 PROVIDER_NAME = "codex"
 RESPONSES_WEBSOCKETS_BETA = "responses_websockets=2026-02-06"
@@ -38,7 +40,7 @@ class CodexWebSocketTimeoutError(ProviderError):
     """Raised when an open WebSocket stops delivering response events."""
 
 
-def register_provider(context: Any) -> CodexProvider:
+def register_provider(context: ProviderPluginContext) -> CodexProvider:
     env = context.env or {}
     cxauth_vault = context.home / DEFAULT_CXAUTH_VAULT_NAME
     model = (
@@ -71,7 +73,7 @@ def register_provider(context: Any) -> CodexProvider:
                 env.get("YOKE_CODEX_SELECTION_TTL_SECONDS") or "1800"
             ),
             model=model,
-            prompt_cache_key=getattr(context, "session_id", None),
+            prompt_cache_key=context.session_id,
             base_url=_base_url_from_env(env),
             api_key=env.get("YOKE_CODEX_API_KEY") or None,
             originator=(env.get("YOKE_CODEX_ORIGINATOR") or DEFAULT_YOKE_ORIGINATOR),
@@ -140,9 +142,7 @@ def websocket_url_for_base(base_url: str) -> str:
     path = parsed.path.rstrip("/")
     if path.endswith("/responses"):
         response_path = path
-    elif path.endswith("/codex"):
-        response_path = f"{path}/responses"
-    elif path.endswith("/v1"):
+    elif path.endswith(("/codex", "/v1")):
         response_path = f"{path}/responses"
     else:
         response_path = f"{path}/codex/responses"
@@ -173,7 +173,7 @@ def base_url_for_domain(domain: str) -> str:
     return f"{normalized}/backend-api"
 
 
-def _base_url_from_env(env: dict[str, str]) -> str:
+def _base_url_from_env(env: Mapping[str, str]) -> str:
     domain = env.get("YOKE_CODEX_DOMAIN")
     if domain:
         return base_url_for_domain(domain)

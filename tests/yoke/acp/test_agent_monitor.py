@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import os
-from typing import Any
 import unittest
+from typing import Any, override
 
-from acp import schema as s
 import httpx
+from acp import schema as s
 
 from yoke.acp.agent_monitor import AgentMonitor
 from yoke.acp.bridge import YokeAcpAgent
@@ -110,6 +110,7 @@ class Native(NativeClient):
             )
         return httpx.Response(200, json={"data": data})
 
+    @override
     async def events(self, queue, ready) -> None:
         self.queue = queue
         disconnect = asyncio.Event()
@@ -130,6 +131,7 @@ class Native(NativeClient):
 
 
 class AgentMonitorTests(unittest.IsolatedAsyncioTestCase):
+    @override
     async def asyncSetUp(self) -> None:
         self.native = Native()
         self.ticks: asyncio.Queue[None] = asyncio.Queue()
@@ -142,13 +144,29 @@ class AgentMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.monitor = self.native.agent_monitor
         self.messages: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
 
+    @override
     async def asyncTearDown(self) -> None:
         await self.native.close()
         self.assertEqual(self.native.stream_count, 0)
         self.assertFalse(self.monitor._sessions)
-        self.assertIsNone(self.monitor._watch_task)
+        self.assertFalse(self.monitor.active)
 
-    async def update(self, session_id: str, update: dict[str, Any]) -> None:
+    async def request_permission(
+        self,
+        session_id: str,
+        tool_call: dict[str, object],
+        options: list[s.PermissionOption],
+    ) -> s.RequestPermissionResponse:
+        return s.RequestPermissionResponse.model_validate(
+            {"outcome": {"outcome": "cancelled"}}
+        )
+
+    async def create_elicitation(
+        self, message: str, mode: s.ElicitationFormSessionMode
+    ) -> s.CreateElicitationResponse:
+        return s.CancelElicitationResponse(action="cancel")
+
+    async def session_update(self, session_id: str, update: dict[str, Any]) -> None:
         s.SessionNotification.model_validate(
             {"sessionId": session_id, "update": update}
         )
@@ -165,7 +183,7 @@ class AgentMonitorTests(unittest.IsolatedAsyncioTestCase):
             pass
 
     async def attach(self) -> asyncio.Event:
-        await self.monitor.attach("owner", self.update)
+        await self.monitor.attach("owner", self.session_update)
         disconnect = await asyncio.wait_for(self.native.streams.get(), 2)
         await self.read_until(2)
         return disconnect
@@ -265,7 +283,7 @@ class AgentMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.messages.empty())
 
     async def test_all_terminal_and_unobserved_states_are_truthful(self) -> None:
-        roster = AgentRoster("owner", self.update)
+        roster = AgentRoster("owner", self.session_update)
         for version, status in enumerate(
             ("completed", "failed", "cancelled", "interrupted"), 1
         ):
@@ -284,22 +302,22 @@ class AgentMonitorTests(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         self.native.supported = False
-        await self.monitor.attach("owner", self.update)
-        self.assertIsNone(self.monitor._watch_task)
+        await self.monitor.attach("owner", self.session_update)
+        self.assertFalse(self.monitor.active)
         self.assertEqual(self.native.read_count, 0)
         self.assertTrue(self.messages.empty())
         self.native.supported = True
         self.native.status = 404
         self.native.agent_monitor = AgentMonitor(self.native)
         self.monitor = self.native.agent_monitor
-        await self.monitor.attach("owner", self.update)
-        self.assertIsNone(self.monitor._watch_task)
+        await self.monitor.attach("owner", self.session_update)
+        self.assertFalse(self.monitor.active)
         self.assertFalse(self.monitor._sessions)
         self.assertFalse(self.native.process_monitor._closed)
 
     async def test_session_create_load_and_resume_attach_without_tools(self) -> None:
         bridge = YokeAcpAgent(self.native)
-        bridge.on_connect(type("Peer", (), {"session_update": self.update})())
+        bridge.on_connect(self)
         created = await bridge.new_session(os.getcwd())
         self.assertEqual(created.session_id, "owner")
         self.assertEqual((await self.next())["sessionUpdate"], "tool_call")
@@ -321,7 +339,7 @@ class AgentMonitorTests(unittest.IsolatedAsyncioTestCase):
         await self.next()
         await self.monitor.detach("owner")
         self.assertEqual((await self.next())["rawOutput"]["observation"], "lost")
-        self.assertIsNone(self.monitor._watch_task)
+        self.assertFalse(self.monitor.active)
         self.assertEqual(self.native.stream_count, 0)
         self.assertTrue(all(method == "GET" for method, _ in self.native.calls))
 
@@ -331,7 +349,7 @@ class AgentMonitorTests(unittest.IsolatedAsyncioTestCase):
         await self.attach()
         await self.next()
         self.native.items.append(snapshot(sessionID="other", agentId="other-agent"))
-        await self.monitor.attach("other", self.update)
+        await self.monitor.attach("other", self.session_update)
         self.assertEqual((await self.next())["rawOutput"]["sessionID"], "other")
         await self.monitor.detach("owner")
         self.assertEqual((await self.next())["rawOutput"]["sessionID"], "owner")
@@ -355,7 +373,7 @@ class AgentMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.native.status = 405
         self.retries.put_nowait(None)
         await asyncio.wait_for(self.native.streams.get(), 2)
-        watch = self.monitor._watch_task
+        watch = self.monitor._hub._task
         assert watch is not None
         await asyncio.wait_for(watch, 2)
         self.assertTrue(self.monitor._unsupported)
@@ -369,7 +387,7 @@ class AgentMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.native.items.append(
             snapshot(sessionID="other", agentId="other-agent", runId="other-run")
         )
-        await self.monitor.attach("other", self.update)
+        await self.monitor.attach("other", self.session_update)
         self.assertEqual((await self.next())["rawOutput"]["sessionID"], "other")
         self.native.session_status["owner"] = 404
         self.native.invalidate("owner")
@@ -403,7 +421,7 @@ class AgentMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.native.items = [
             snapshot(sessionID="other", agentId="other-agent", runId="other-run")
         ]
-        await self.monitor.attach("other", self.update)
+        await self.monitor.attach("other", self.session_update)
         self.assertEqual((await self.next())["rawOutput"]["sessionID"], "other")
         self.native.items[0] = snapshot(
             sessionID="other",
@@ -419,7 +437,7 @@ class AgentMonitorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(terminal["status"], "completed")
 
     async def test_bounds_and_private_fields_and_no_tool_spoofing(self) -> None:
-        roster = AgentRoster("owner", self.update)
+        roster = AgentRoster("owner", self.session_update)
         items = [
             snapshot(
                 agentId=str(i),
@@ -439,7 +457,7 @@ class AgentMonitorTests(unittest.IsolatedAsyncioTestCase):
         await roster.reconcile(items)
         self.assertTrue(self.messages.empty())
         tools = ToolCallProjector()
-        spoof = tools.update(
+        spoof: dict[str, Any] = tools.update(
             start=False,
             data={
                 "tool_call_id": "yoke-agent:agent",

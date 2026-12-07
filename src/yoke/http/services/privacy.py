@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import AbstractContextManager
 from threading import RLock
 
 from yoke.ai.providers.credentials import PROVIDER_CREDENTIAL_ENV_NAMES
@@ -43,7 +44,7 @@ class SessionPrivacy:
                 )
             )
 
-    def scope(self):
+    def scope(self) -> AbstractContextManager[None]:
         """Bind sanitation for provider file logging during daemon work."""
         return observation_redaction(self.value)
 

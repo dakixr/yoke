@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass
 
 from yoke.agent.models import ConversationEntry
@@ -67,7 +68,7 @@ class RuntimeAppendPersistence:
             suffix[0].parent_id = self.leaf_id
         elif suffix[0].parent_id != self.leaf_id:
             raise ValueError("Indexed runtime suffix does not extend the saved leaf.")
-        for previous, current in zip(suffix, suffix[1:], strict=False):
+        for previous, current in itertools.pairwise(suffix):
             if current.parent_id != previous.id:
                 raise ValueError("Indexed runtime suffix is not append-only.")
         if input_id is not None:

@@ -8,8 +8,7 @@ from yoke.agent.skills.activation import activate_skills
 from yoke.agent.skills.context import (
     append_missing_active_skill_messages,
 )
-from yoke.agent.skills.models import ActiveSkill
-from yoke.agent.skills.models import SkillSpec
+from yoke.agent.skills.models import ActiveSkill, SkillSpec
 from yoke.agent.skills.registry import SkillRegistry
 
 

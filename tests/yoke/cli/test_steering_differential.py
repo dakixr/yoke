@@ -1,16 +1,17 @@
 """Gate daemon steering against the established CLI interrupt then queue path."""
 
 import json
-from pathlib import Path
-from types import SimpleNamespace
-from threading import Event
 from collections.abc import Callable
+from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
+from typing import override
 
+from tests.yoke.loop.test_runtime_request_differential import RecordingProvider
 from yoke.agent.loop import RuntimeAgent
 from yoke.agent.models import Message
 from yoke.ai.providers.base import ProviderCancelledError
 
-from tests.yoke.loop.test_runtime_request_differential import RecordingProvider
 from .terminal_daemon_support import terminal as terminal
 
 
@@ -21,6 +22,7 @@ class SteeringProvider(RecordingProvider):
         )
         self.entered = Event()
 
+    @override
     def complete_with_cancel(
         self, messages, tools, *, cancel_requested: Callable[[], bool]
     ):
@@ -42,10 +44,10 @@ def test_daemon_steer_matches_interrupt_then_queue_provider_bytes_and_tree(
         input_ids = iter(("original", "correction"))
         monkeypatch.setattr(
             "yoke.cli.backend.daemon.session.uuid4",
-            lambda: SimpleNamespace(hex=next(input_ids)),
+            lambda input_ids=input_ids: SimpleNamespace(hex=next(input_ids)),
         )
         provider = SteeringProvider()
-        terminal.factory = lambda record: RuntimeAgent(
+        terminal.factory = lambda record, provider=provider: RuntimeAgent(
             provider, [], tool_root=Path(record.root)
         )
         backend = terminal.backend(mode, root=tmp_path)

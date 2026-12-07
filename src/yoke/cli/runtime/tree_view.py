@@ -112,7 +112,7 @@ def build_tree_nodes(
     return roots
 
 
-def flatten_tree_rows(  # noqa: C901
+def flatten_tree_rows(
     roots: list[TreeNode],
     *,
     current_leaf_id: str | None,
@@ -147,32 +147,15 @@ def flatten_tree_rows(  # noqa: C901
     rows: list[TreeRow] = []
     next_branch_index = 1
 
-    def push_visit(
-        stack: list[tuple[TreeNode, int, str, str, int]],
-        node: TreeNode,
-        depth: int,
-        graph_prefix: str,
-        child_prefix: str,
-        branch_index: int,
-    ) -> None:
-        stack.append((node, depth, graph_prefix, child_prefix, branch_index))
-
     stack: list[tuple[TreeNode, int, str, str, int]] = []
     pending_roots: list[tuple[TreeNode, int, str, str, int]] = []
     visible_roots = [root for root in _active_last(roots) if subtree_matches(root)]
     for index, root in enumerate(visible_roots):
-        root_active = root.active
-        root_has_siblings = len(visible_roots) > 1
-        root_is_last = index == len(visible_roots) - 1
-        if root_active or not root_has_siblings:
-            root_graph_prefix = ""
-            root_child_prefix = ""
-        else:
-            root_graph_prefix = "└─ " if root_is_last else "├─ "
-            root_child_prefix = "   " if root_is_last else "│  "
+        root_graph_prefix, root_child_prefix = _root_prefixes(
+            root, is_last=index == len(visible_roots) - 1, count=len(visible_roots)
+        )
         pending_roots.append((root, 0, root_graph_prefix, root_child_prefix, index))
-    for root_args in reversed(pending_roots):
-        push_visit(stack, *root_args)
+    stack.extend(reversed(pending_roots))
 
     while stack:
         node, depth, graph_prefix, child_prefix, branch_index = stack.pop()
@@ -200,23 +183,13 @@ def flatten_tree_rows(  # noqa: C901
             continue
         pending_children: list[tuple[TreeNode, int, str, str, int]] = []
         for index, child in enumerate(visible_children):
-            child_has_siblings = len(visible_children) > 1
-            child_active = child.active
-            child_is_last = index == len(visible_children) - 1
-            if child_active:
-                next_graph_prefix = ""
-                next_child_prefix = ""
-            elif child_has_siblings:
-                connector = "└─ " if child_is_last else "├─ "
-                lane = "   " if child_is_last else "│  "
-                next_graph_prefix = f"{child_prefix}{connector}"
-                next_child_prefix = f"{child_prefix}{lane}"
-            else:
-                next_graph_prefix = child_prefix
-                next_child_prefix = child_prefix
-            if len(visible_children) == 1:
-                child_branch_index = branch_index
-            elif child.active:
+            next_graph_prefix, next_child_prefix = _child_prefixes(
+                child,
+                child_prefix,
+                is_last=index == len(visible_children) - 1,
+                count=len(visible_children),
+            )
+            if len(visible_children) == 1 or child.active:
                 child_branch_index = branch_index
             else:
                 child_branch_index = next_branch_index
@@ -230,9 +203,28 @@ def flatten_tree_rows(  # noqa: C901
                     child_branch_index,
                 )
             )
-        for child_args in reversed(pending_children):
-            push_visit(stack, *child_args)
+        stack.extend(reversed(pending_children))
     return rows
+
+
+def _root_prefixes(root: TreeNode, *, is_last: bool, count: int) -> tuple[str, str]:
+    """Return the graph and child prefixes for one visible root."""
+    if root.active or count <= 1:
+        return "", ""
+    return ("└─ " if is_last else "├─ "), ("   " if is_last else "│  ")
+
+
+def _child_prefixes(
+    child: TreeNode, child_prefix: str, *, is_last: bool, count: int
+) -> tuple[str, str]:
+    """Return the graph and child prefixes for one visible child."""
+    if child.active:
+        return "", ""
+    if count > 1:
+        connector = "└─ " if is_last else "├─ "
+        lane = "   " if is_last else "│  "
+        return f"{child_prefix}{connector}", f"{child_prefix}{lane}"
+    return child_prefix, child_prefix
 
 
 def default_folded_tree_ids(roots: Iterable[TreeNode]) -> set[str]:

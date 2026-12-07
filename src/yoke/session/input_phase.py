@@ -8,7 +8,6 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
-
 type Outcome = Literal["completed", "stopped", "failed", "recovered"]
 
 

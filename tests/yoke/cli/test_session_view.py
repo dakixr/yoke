@@ -1,11 +1,12 @@
 """The CLI projects daemon authority; it does not guess from render threads."""
 
 import pytest
-from hypothesis import settings, strategies as st
+from hypothesis import settings
+from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
-from yoke.cli.backend.session_view import SessionViewStore
 from yoke.cli.backend.events import BackendEvent
+from yoke.cli.backend.session_view import SessionViewStore
 
 
 def changed(

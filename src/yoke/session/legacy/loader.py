@@ -12,13 +12,13 @@ from pathlib import Path
 
 from pydantic import ValidationError
 from pydantic_core import from_json
-from yoke.session.origins import infer_origin
 
 from yoke.session.legacy.jsonl import (
     decode_legacy_session_record,
     decode_session_record_lines,
     is_canonical_jsonl,
 )
+from yoke.session.origins import infer_origin
 from yoke.session.repository.models import (
     SessionIndex,
     SessionIndexEntry,
@@ -150,6 +150,11 @@ def _index_metadata_changes(
         "archived_at": index_entry.archived_at,
         "updated_at": index_entry.updated_at,
     }
-    return {
-        key: value for key, value in candidates.items() if getattr(record, key) != value
+    current = {
+        "root": record.root,
+        "title": record.title,
+        "pinned": record.pinned,
+        "archived_at": record.archived_at,
+        "updated_at": record.updated_at,
     }
+    return {key: value for key, value in candidates.items() if current[key] != value}

@@ -6,8 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from yoke.agent.skills.discovery import discover_skills
-from yoke.agent.skills.models import ActiveSkill
-from yoke.agent.skills.models import SkillSpec
+from yoke.agent.skills.models import ActiveSkill, SkillSpec
 
 
 def _unavailable_skill_content(skill: SkillSpec, error: Exception) -> str:

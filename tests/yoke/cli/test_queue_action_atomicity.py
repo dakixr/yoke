@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-# ruff: noqa: D100,D103,S101
-from PIL import Image
 from pathlib import Path
 from threading import Lock, Thread
 
 import pytest
+from PIL import Image
 
+from yoke.cli.backend.values import ActiveSessionRef
 from yoke.cli.image_input import ImageAttachment
 from yoke.cli.interactive.common import (
     PendingPrompt,
@@ -16,18 +16,22 @@ from yoke.cli.interactive.common import (
 from yoke.cli.interactive.prompt.loop import process_prompt_toolkit_prompt
 from yoke.cli.interactive.prompt.submission import submit_prompt_toolkit_prompt
 from yoke.cli.interactive.queue.mutations import attach_pending_image
-from .daemon_queue_support import load_prompt_queue_state, persist_prompt_queue
 from yoke.cli.render import build_console
-from yoke.cli.backend.values import ActiveSessionRef
 from yoke.session.queue import load_prompt_queue_snapshot
 
-from .support import CaptureStream
 from .daemon_queue_support import (
     active_session_for as active_session_for,
-    terminal as terminal,
-    store_for,
-    remote,
 )
+from .daemon_queue_support import (
+    load_prompt_queue_state,
+    persist_prompt_queue,
+    remote,
+    store_for,
+)
+from .daemon_queue_support import (
+    terminal as terminal,
+)
+from .support import CaptureStream
 
 
 def _state_from_disk(active_session) -> PromptCliState:
@@ -61,7 +65,6 @@ def _process_queue_manager(
     *,
     stdout: CaptureStream | None = None,
     start_turn=lambda *_args, **_kwargs: Thread(),
-    start_pending_prompt=None,
     steer_active_turn=lambda *_args, **_kwargs: False,
 ):
     return process_prompt_toolkit_prompt(
@@ -75,7 +78,6 @@ def _process_queue_manager(
         invalidate_prompt=lambda: None,
         request_exit=lambda: None,
         start_turn=start_turn,
-        start_pending_prompt=start_pending_prompt,
         steer_active_turn=steer_active_turn,
         format_context_usage_text=format_context_usage_text,
     )

@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from acp import RequestError
 from acp import schema as s
+from pydantic import BaseModel
 
+from yoke._json import is_mapping
 from yoke.acp import model_state as ms
-from yoke.acp.native import fail
+from yoke.acp.native import fail, object_field
 from yoke.acp.prompting import replay_history
 
 if TYPE_CHECKING:
-    from yoke.acp.bridge import YokeAcpAgent
+    from yoke.acp.bridge import AcpMcpServer, YokeAcpAgent
 
 MODES = {
     "full-access": "Full access",
@@ -23,12 +26,53 @@ MODES = {
     "plan": "Plan",
 }
 
+type _SessionState = tuple[
+    list[s.SessionConfigOptionSelect | s.SessionConfigOptionBoolean],
+    ms.ModelState,
+    s.SessionModeState,
+]
+
+
+def _pairs(raw: object) -> dict[str, object]:
+    if not isinstance(raw, list):
+        return {}
+    return {
+        str(item["name"]): item["value"]
+        for item in raw
+        if is_mapping(item) and "name" in item and "value" in item
+    }
+
+
+def _convert_server(server: AcpMcpServer | Mapping[str, object]) -> dict[str, object]:
+    data: Mapping[str, object] = (
+        server.model_dump(by_alias=True, exclude_none=True)
+        if isinstance(server, BaseModel)
+        else server
+    )
+    kind = data.get("type", "stdio")
+    if kind not in {"stdio", "http"}:
+        raise RequestError(-32602, "Supported client MCP transports are stdio and HTTP")
+    if kind == "stdio":
+        return {
+            "name": str(data["name"]),
+            "transport": "stdio",
+            "command": data["command"],
+            "args": data.get("args", []),
+            "env": _pairs(data.get("env")),
+        }
+    return {
+        "name": str(data["name"]),
+        "transport": "streamable-http",
+        "url": data["url"],
+        "headers": _pairs(data.get("headers")),
+    }
+
 
 class SessionLifecycle:
     def __init__(self, agent: YokeAcpAgent) -> None:
         self.agent = agent
         self.owner = uuid4().hex
-        self.configs: dict[str, dict[str, Any]] = {}
+        self.configs: dict[str, dict[str, object]] = {}
 
     @staticmethod
     def scope(cwd: str, additional_directories: list[str] | None) -> str:
@@ -39,37 +83,10 @@ class SessionLifecycle:
         return str(Path(cwd).resolve())
 
     @staticmethod
-    def servers(mcp_servers: list[Any] | None) -> list[dict[str, Any]]:
-        servers: list[dict[str, Any]] = []
-        for server in mcp_servers or []:
-            data = (
-                server.model_dump(by_alias=True, exclude_none=True)
-                if hasattr(server, "model_dump")
-                else server
-            )
-            kind = data.get("type", "stdio")
-            if kind not in {"stdio", "http"}:
-                raise RequestError(
-                    -32602, "Supported client MCP transports are stdio and HTTP"
-                )
-            entry: dict[str, Any] = {
-                "name": data["name"],
-                "transport": "stdio" if kind == "stdio" else "streamable-http",
-            }
-            if kind == "stdio":
-                entry.update(
-                    command=data["command"],
-                    args=data.get("args", []),
-                    env={item["name"]: item["value"] for item in data.get("env", [])},
-                )
-            else:
-                entry.update(
-                    url=data["url"],
-                    headers={
-                        item["name"]: item["value"] for item in data.get("headers", [])
-                    },
-                )
-            servers.append(entry)
+    def servers(
+        mcp_servers: Sequence[AcpMcpServer | Mapping[str, object]] | None,
+    ) -> list[dict[str, object]]:
+        servers = [_convert_server(server) for server in mcp_servers or ()]
         if len({server["name"] for server in servers}) != len(servers):
             raise RequestError(-32602, "MCP server names must be unique")
         return servers
@@ -77,9 +94,9 @@ class SessionLifecycle:
     def client_config(
         self,
         session_id: str | None,
-        mcp_servers: list[Any] | None,
+        mcp_servers: Sequence[AcpMcpServer | Mapping[str, object]] | None,
         additional_directories: list[str] | None,
-    ) -> dict[str, Any]:
+    ) -> dict[str, object]:
         mode = self.configs.get(session_id or "", {}).get("mode", "approval-required")
         return {
             "owner": self.owner,
@@ -92,8 +109,7 @@ class SessionLifecycle:
     async def configure(
         self,
         session_id: str,
-        cwd: str,
-        mcp_servers: list[Any] | None,
+        mcp_servers: Sequence[AcpMcpServer | Mapping[str, object]] | None,
         additional_directories: list[str] | None,
     ) -> None:
         config = self.client_config(session_id, mcp_servers, additional_directories)
@@ -111,15 +127,15 @@ class SessionLifecycle:
     async def new(
         self,
         cwd: str,
-        mcp_servers: list[Any] | None,
+        mcp_servers: Sequence[AcpMcpServer | Mapping[str, object]] | None,
         additional_directories: list[str] | None,
     ) -> ms.NewSessionResponse:
         agent = self.agent
         cwd = self.scope(cwd, additional_directories)
-        self.servers(mcp_servers)
+        config = self.client_config(None, mcp_servers, additional_directories)
         catalog, default = await agent.discover(cwd)
         provider, model = default.split(":", 1)
-        body: dict[str, Any] = {
+        body: dict[str, object] = {
             "origin": "acp",
             "location": {"directory": cwd},
             "selection": {
@@ -127,38 +143,44 @@ class SessionLifecycle:
                 "model": model,
                 "reasoningEffort": catalog[default]["defaultReasoningEffort"],
             },
+            "client": config,
         }
-        config = self.client_config(None, mcp_servers, additional_directories)
-        body["client"] = config
-        data = await agent.native.data("POST", "session", json=body)
-        session_id = data["id"]
+        data = await agent.native.record("POST", "session", json=body)
+        session_id = str(data["id"])
         self.configs[session_id] = config
         agent.remember(session_id, data, catalog, default)
         await self.activate(session_id)
-        return ms.NewSessionResponse.model_validate(
-            {"sessionId": session_id, **self.state(session_id)}
+        config_options, models, modes = self.state(session_id)
+        return ms.NewSessionResponse(
+            session_id=session_id,
+            config_options=config_options,
+            models=models,
+            modes=modes,
         )
 
     async def restore(
         self,
         session_id: str,
         cwd: str,
-        mcp_servers: list[Any] | None,
+        mcp_servers: Sequence[AcpMcpServer | Mapping[str, object]] | None,
         additional_directories: list[str] | None,
         *,
         replay: bool,
-    ) -> dict[str, Any]:
+    ) -> _SessionState:
         agent = self.agent
         cwd = self.scope(cwd, additional_directories)
         async with agent.exclusive(session_id):
-            data = await agent.native.data("GET", agent.native.path(session_id))
-            if str(Path(data["location"]["directory"]).resolve()) != cwd:
+            data = await agent.native.record("GET", agent.native.path(session_id))
+            directory = object_field(data, "location")["directory"]
+            if not isinstance(directory, str):
+                raise fail("Native session directory is invalid")
+            if str(Path(directory).resolve()) != cwd:
                 raise fail(
                     "cwd mismatch: native session belongs to a different directory"
                 )
             catalog, default = await agent.discover(cwd)
             await agent.native.drained(session_id)
-            await self.configure(session_id, cwd, mcp_servers, additional_directories)
+            await self.configure(session_id, mcp_servers, additional_directories)
             if data.get("archivedAt") is not None:
                 await agent.native.data(
                     "PATCH", agent.native.path(session_id), json={"archived": False}
@@ -171,28 +193,24 @@ class SessionLifecycle:
             await self.activate(session_id)
             return self.state(session_id)
 
-    def state(self, session_id: str) -> dict[str, Any]:
+    def state(self, session_id: str) -> _SessionState:
         agent = self.agent
-        result: dict[str, Any] = {
-            "configOptions": agent.options(session_id),
-            "models": ms.model_state(
-                agent.catalogs[session_id], agent.sessions[session_id]
+        current_mode = str(self.configs.get(session_id, {}).get("mode", "full-access"))
+        return (
+            list(agent.config_options(session_id)),
+            ms.model_state(agent.catalogs[session_id], agent.sessions[session_id]),
+            s.SessionModeState(
+                current_mode_id=current_mode,
+                available_modes=[
+                    s.SessionMode(id=key, name=value) for key, value in MODES.items()
+                ],
             ),
-        }
-        result["modes"] = {
-            "currentModeId": self.configs.get(session_id, {}).get(
-                "mode", "full-access"
-            ),
-            "availableModes": [
-                {"id": key, "name": value} for key, value in MODES.items()
-            ],
-        }
-        return result
+        )
 
     async def mode(self, session_id: str, value: str | bool) -> None:
-        if value not in MODES or not isinstance(value, str):
+        if not isinstance(value, str) or value not in MODES:
             raise RequestError(-32602, "Unsupported session mode")
-        config = {**self.configs[session_id], "mode": value}
+        config: dict[str, object] = {**self.configs[session_id], "mode": value}
         await self.agent.native.data(
             "PUT", self.agent.native.path(session_id, "/client"), json=config
         )
@@ -204,32 +222,32 @@ class SessionLifecycle:
     async def list_sessions(
         self, cwd: str | None, cursor: str | None
     ) -> s.ListSessionsResponse:
-        params: dict[str, Any] = {"limit": 100, "archived": False}
+        params: dict[str, str | int | bool] = {"limit": 100, "archived": False}
         if cwd is not None:
             params["directory"] = self.scope(cwd, None)
         if cursor is not None:
             params["cursor"] = cursor
         result = await self.agent.native.request("GET", "session", params=params)
-        return s.ListSessionsResponse.model_validate(
-            {
-                "sessions": [
-                    {
-                        "sessionId": item["id"],
-                        "cwd": item["location"]["directory"],
-                        "title": item.get("title"),
-                        "updatedAt": item.get("time", {}).get("updated"),
-                    }
-                    for item in result["data"]
-                ],
-                "nextCursor": result.get("cursor", {}).get("next"),
-            }
+        raw_items = result["data"]
+        sessions = (
+            [_session_info(item) for item in raw_items if is_mapping(item)]
+            if isinstance(raw_items, list)
+            else []
+        )
+        raw_cursor = result.get("cursor")
+        next_cursor = (
+            raw_cursor.get("next") if isinstance(raw_cursor, Mapping) else None
+        )
+        return s.ListSessionsResponse(
+            sessions=sessions,
+            next_cursor=next_cursor if isinstance(next_cursor, str) else None,
         )
 
     async def fork(
         self,
         session_id: str,
         cwd: str,
-        mcp_servers: list[Any] | None,
+        mcp_servers: Sequence[AcpMcpServer | Mapping[str, object]] | None,
         additional_directories: list[str] | None,
     ) -> ms.ForkSessionResponse:
         agent = self.agent
@@ -238,18 +256,22 @@ class SessionLifecycle:
         async with agent.exclusive(session_id):
             await agent.native.assert_idle(session_id)
             await agent.native.drained(session_id)
-            data = await agent.native.data(
+            data = await agent.native.record(
                 "POST",
                 agent.native.path(session_id, "/fork"),
                 json={"location": {"directory": cwd}},
             )
-        new_id = data["id"]
+        new_id = str(data["id"])
         catalog, default = await agent.discover(cwd)
-        await self.configure(new_id, cwd, mcp_servers, additional_directories)
+        await self.configure(new_id, mcp_servers, additional_directories)
         agent.remember(new_id, data, catalog, default)
         await self.activate(new_id)
-        return ms.ForkSessionResponse.model_validate(
-            {"sessionId": new_id, **self.state(new_id)}
+        config_options, models, modes = self.state(new_id)
+        return ms.ForkSessionResponse(
+            session_id=new_id,
+            config_options=config_options,
+            models=models,
+            modes=modes,
         )
 
     async def close(self, session_id: str) -> None:
@@ -273,3 +295,21 @@ class SessionLifecycle:
                 self.configs.pop(session_id, None)
                 agent.sessions.pop(session_id, None)
                 agent.catalogs.pop(session_id, None)
+
+
+def _session_info(item: Mapping[str, object]) -> s.SessionInfo:
+    location = item.get("location")
+    directory = (
+        str(location["directory"])
+        if is_mapping(location) and "directory" in location
+        else ""
+    )
+    title = item.get("title")
+    time_info = item.get("time")
+    updated = time_info.get("updated") if isinstance(time_info, Mapping) else None
+    return s.SessionInfo(
+        session_id=str(item["id"]),
+        cwd=directory,
+        title=title if isinstance(title, str) else None,
+        updated_at=updated if isinstance(updated, str) else None,
+    )

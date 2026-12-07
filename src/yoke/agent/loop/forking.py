@@ -15,18 +15,20 @@ if TYPE_CHECKING:
 def copy_tool_for_runtime(tool: LocalTool) -> LocalTool:
     """Copy a caller-provided tool before binding it to one runtime."""
     copied = tool.model_copy(deep=False)
-    copied._context = dict(tool._context)
+    copied.replace_bindings(tool.bindings())
     return copied
 
 
 def copy_tool_for_fork(tool: LocalTool) -> LocalTool:
     """Copy a tool without deep-copying process and network resources."""
     copied = tool.model_copy(deep=False)
-    copied._context = {
-        key: value
-        for key, value in tool._context.items()
-        if key not in {"runtime_context", "provider", "model", "cancel_requested"}
-    }
+    copied.replace_bindings(
+        {
+            key: value
+            for key, value in tool.bindings().items()
+            if key not in {"runtime_context", "provider", "model", "cancel_requested"}
+        }
+    )
     return copied
 
 
@@ -38,7 +40,7 @@ def promote_runtime_fork(primary: RuntimeAgent, forked: RuntimeAgent) -> None:
 def bound_tool_path(tools: Sequence[LocalTool], key: str) -> Path | None:
     """Return a bound path-like tool context value from a tool sequence."""
     for tool in tools:
-        value = tool._context.get(key)
+        value = tool.binding_value(key)
         if isinstance(value, Path):
             return value
         if isinstance(value, str):

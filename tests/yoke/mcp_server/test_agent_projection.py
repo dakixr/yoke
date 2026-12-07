@@ -13,7 +13,6 @@ from yoke.mcp.manager import McpManager
 
 from . import legacy_projection
 
-
 PAYLOADS = [
     {"content": [{"type": "text", "text": "tool result"}], "isError": False},
     {
@@ -89,13 +88,14 @@ def test_agent_discovery_keeps_its_existing_projection(tmp_path: Path) -> None:
     from yoke.mcp.config import compact_tool_schema
     from yoke.mcp_server.execution.gateway import inspect
     from yoke.mcp_server.execution.models import Inspect
-    from .test_discovery_composition import CatalogClient, SCHEMA
+
+    from .test_discovery_composition import SCHEMA, CatalogClient
 
     server = McpServerConfig(name="sample", command="unused")
     manager = McpManager(McpConfig((server,)), root=tmp_path)
     manager._clients["sample"] = CatalogClient()
     before = cast(dict[str, Any], manager.inspect(include_schemas=True))
-    enhanced = inspect(manager, Inspect(include_schemas=True))
+    enhanced: dict[str, Any] = inspect(manager, Inspect(include_schemas=True))
     assert enhanced["servers"][0]["tools"][0]["input_schema"] == SCHEMA
     assert manager.inspect(include_schemas=True) == before
     assert before["servers"][0]["tools"][0]["input_schema"] == compact_tool_schema(

@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import cast
+from typing import cast, override
 
 from pydantic import Field
 
-from yoke.agent.multimodal import build_image_user_message
-from yoke.agent.multimodal import format_image_label
-from yoke.agent.multimodal import next_image_label_index
-from yoke.agent.multimodal import resolve_image_path
 from yoke.agent.models import Message
+from yoke.agent.multimodal import (
+    build_image_user_message,
+    format_image_label,
+    next_image_label_index,
+    resolve_image_path,
+)
 from yoke.agent.tools.base import LocalTool
 
 
@@ -34,6 +36,7 @@ class AttachImageTool(LocalTool):
         ),
     )
 
+    @override
     def execute(self) -> dict[str, object]:
         """Validate the path and report the label that will be assigned."""
         raw_root = self._context.get("root")
@@ -47,6 +50,7 @@ class AttachImageTool(LocalTool):
             "caption": self.caption,
         }
 
+    @override
     def pending_context_messages(self, result: dict[str, object]) -> list[Message]:
         """Build the image message without embedding it in the tool result."""
         if not result.get("ok"):

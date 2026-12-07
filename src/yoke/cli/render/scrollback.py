@@ -7,14 +7,16 @@ import json
 from rich.console import Console
 from rich.text import Text
 
+from yoke.agent.conversation import parse_memory_message
 from yoke.agent.interruptions import is_interruption_notice
 from yoke.agent.models import Message
-from yoke.agent.conversation import parse_memory_message
-from yoke.cli.render.base import format_tool_error
-from yoke.cli.render.base import format_tool_preview
-from yoke.cli.render.base import format_user_prompt_block
-from yoke.cli.render.base import _sanitize_console_output
-from yoke.cli.render.base import _supports_console_chrome
+from yoke.cli.render.base import (
+    _sanitize_console_output,
+    _supports_console_chrome,
+    format_tool_error,
+    format_tool_preview,
+    format_user_prompt_block,
+)
 
 
 def print_scrollback_divider(console: Console, label: str, *, style: str) -> None:

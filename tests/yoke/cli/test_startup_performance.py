@@ -1,11 +1,8 @@
 from __future__ import annotations
 
-# ruff: noqa: ANN001,D100,D103,S101
-
 from pathlib import Path
 
-from yoke.agent.tools import ModelIdentity
-from yoke.agent.tools import ToolRegistrationContext
+from yoke.agent.tools import ModelIdentity, ToolRegistrationContext
 
 
 class FakeProvider:
@@ -48,8 +45,8 @@ def test_lazy_mcp_manager_constructs_real_manager_on_first_use(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    from yoke.agent.tools.mcp import LazyMcpManager
     import yoke.mcp.manager as manager_module
+    from yoke.agent.tools.mcp import LazyMcpManager
 
     class FakeManager:
         closed = False

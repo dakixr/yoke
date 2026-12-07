@@ -3,25 +3,26 @@
 from __future__ import annotations
 
 import asyncio
-from contextvars import Context
 import json
-from pathlib import Path
 import threading
+from contextvars import Context
+from pathlib import Path
+from typing import override
 
 import pytest
 
-from yoke.agent.models import Message
-from yoke.agent.models import ToolCall, ToolFunction
+from yoke.agent.models import Message, ToolCall, ToolFunction
 from yoke.agent.tools import LocalTool
 from yoke.agent.tools.command_process import CommandProcessManager
 from yoke.agent_runs import AgentRunRegistry
 from yoke.agent_runs.context import Binding, bind_binding
 from yoke.agent_runs.protocol import ENVIRONMENT_KEY, RegistrationError
+from yoke.ai.providers.base import ProviderDefaults
 from yoke.ai.providers.usage_context import current_usage_metric_context
 from yoke.ai.sdk import Agent, BatchTask, RunConfig, Skill, run_many
 
 
-class Provider:
+class Provider(ProviderDefaults):
     provider_name = "test-provider"
     supports_image_inputs = False
     max_images_per_message = None
@@ -155,6 +156,7 @@ def test_lost_registration_ack_retries_without_duplicate_run(
 
 def test_reporting_loss_never_replaces_provider_result(manager, tmp_path):
     class ClosingProvider(Provider):
+        @override
         def complete(self, messages, tools):
             manager.agent_runs.close()
             return super().complete(messages, tools)
@@ -193,36 +195,37 @@ def test_async_agents_register_independently_and_cancel_only_after_drain(
     release = threading.Event()
 
     class BlockingProvider(Provider):
+        @override
         def complete(self, messages, tools):
             entered.set()
             assert release.wait(5)
             return super().complete(messages, tools)
 
     async def scenario():
-        async with Agent(
-            provider=BlockingProvider(), config=config(tmp_path, name="blocked")
-        ) as blocked:
-            async with Agent(
-                provider=Provider(), config=config(tmp_path, name="quick")
-            ) as quick:
-                task = asyncio.create_task(blocked.prompt_async("blocked"))
-                assert await asyncio.to_thread(entered.wait, 5)
-                await quick.prompt_async("quick")
-                rows = {row["name"]: row for row in manager.agent_runs.snapshots()}
-                assert rows["blocked"]["status"] == "running"
-                assert rows["quick"]["status"] == "completed"
-                task.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await task
-                assert (
-                    next(
-                        row
-                        for row in manager.agent_runs.snapshots()
-                        if row["name"] == "blocked"
-                    )["status"]
-                    == "running"
-                )
-                release.set()
+        async with (
+            Agent(
+                provider=BlockingProvider(), config=config(tmp_path, name="blocked")
+            ) as blocked,
+            Agent(provider=Provider(), config=config(tmp_path, name="quick")) as quick,
+        ):
+            task = asyncio.create_task(blocked.prompt_async("blocked"))
+            assert await asyncio.to_thread(entered.wait, 5)
+            await quick.prompt_async("quick")
+            rows = {row["name"]: row for row in manager.agent_runs.snapshots()}
+            assert rows["blocked"]["status"] == "running"
+            assert rows["quick"]["status"] == "completed"
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert (
+                next(
+                    row
+                    for row in manager.agent_runs.snapshots()
+                    if row["name"] == "blocked"
+                )["status"]
+                == "running"
+            )
+            release.set()
         rows = {row["name"]: row for row in manager.agent_runs.snapshots()}
         assert rows["blocked"]["status"] == "cancelled"
 
@@ -299,6 +302,7 @@ def test_batch_in_process_tool_prompts_a_distinct_nested_agent(manager, tmp_path
         description = "Run a nested SDK prompt."
         execute_in_process = True
 
+        @override
         def execute(self):
             child = Agent(
                 provider=child_provider, config=config(tmp_path, name="child")
@@ -309,6 +313,7 @@ def test_batch_in_process_tool_prompts_a_distinct_nested_agent(manager, tmp_path
                 child.close()
 
     class ParentProvider(Provider):
+        @override
         def complete(self, messages, tools):
             response = super().complete(messages, tools)
             if len(self.calls) == 1:
@@ -368,7 +373,7 @@ def test_optional_batch_metadata_never_rejects_valid_task_ids(
             result = asyncio.run(
                 run_many(
                     [BatchTask(id=task_id, prompt="same prompt")],
-                    agent_factory=lambda task: Agent(
+                    agent_factory=lambda task, provider=provider: Agent(
                         provider=provider, config=config(tmp_path)
                     ),
                 )
@@ -392,6 +397,7 @@ def test_captured_child_and_forks_outlive_parent_history_and_each_other(
     parent_run = []
 
     class ParentProvider(Provider):
+        @override
         def complete(self, messages, tools):
             parent_run.append(current_usage_metric_context().sdk_run_id)
             children.append(Agent(provider=Provider(), config=config(tmp_path)))
@@ -460,6 +466,7 @@ def test_standalone_construction_and_fork_do_not_open_tracking(tmp_path, monkeyp
 
 def test_owned_authority_released_even_when_provider_close_fails(manager, tmp_path):
     class BrokenClose(Provider):
+        @override
         def close(self):
             raise ValueError("close failed")
 
@@ -474,10 +481,11 @@ def test_owned_authority_released_even_when_provider_close_fails(manager, tmp_pa
         assert host.token not in manager.agent_runs._capabilities
 
 
+@pytest.mark.parametrize("fail_after_acquire", [False, True])
 def test_constructor_and_fork_errors_do_not_leak_authority(
-    manager, tmp_path, monkeypatch
+    manager, tmp_path, monkeypatch, fail_after_acquire: bool
 ):
-    from yoke.ai.sdk.resources import ProviderLease
+    from yoke.ai.sdk.tracking import ProviderLease
 
     with manager.agent_runs.bind(session_id="owner"):
         before = set(manager.agent_runs._capabilities)
@@ -490,7 +498,10 @@ def test_constructor_and_fork_errors_do_not_leak_authority(
         def fail(*args, **kwargs):
             raise ValueError("fork failed")
 
-        monkeypatch.setattr(ProviderLease, "acquire", fail)
+        if fail_after_acquire:
+            monkeypatch.setattr(Agent, "_attach_fork_state", fail)
+        else:
+            monkeypatch.setattr(ProviderLease, "acquire", fail)
         try:
             with pytest.raises(ValueError, match="fork failed"):
                 agent.fork()

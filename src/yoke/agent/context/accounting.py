@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from yoke.agent.models import ConversationEntry
-from yoke.agent.models import Message
-from yoke.agent.models import TokenUsage
+from yoke.agent.models import ConversationEntry, Message, TokenUsage
 from yoke.agent.usage import compact_usage_payload
 
 

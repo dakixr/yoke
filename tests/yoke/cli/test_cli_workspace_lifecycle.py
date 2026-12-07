@@ -1,19 +1,15 @@
 """Live deletion, fresh configuration and resource cleanup at CLI boundaries."""
 
-# ruff: noqa: ANN001, ANN002, ANN003, D103, S101
-
 from __future__ import annotations
-
 
 from pathlib import Path
 
-
 from yoke.agent.models import Message, MessageTextContentPart
 from yoke.agent.skills.models import ActiveSkill
+from yoke.cli.backend.startup import run_daemon_interactive
 from yoke.cli.bootstrap.config import ToolDiscoveryProvider
 from yoke.cli.config import CLIArgs
 from yoke.cli.config import runtime as config_runtime
-from yoke.cli.backend.startup import run_daemon_interactive
 from yoke.session import SessionStore
 
 from .support import CaptureStream

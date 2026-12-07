@@ -4,29 +4,27 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Annotated
-from typing import cast
+from typing import Annotated, cast
 
 import typer
 from rich.table import Table
 from rich.text import Text
 
-from yoke.ai.providers.resolution import list_provider_models
-from yoke.ai.providers.resolution import UnknownModelError
-from yoke.cli.config import CLIArgs
+from yoke.ai.providers.resolution import UnknownModelError, list_provider_models
 from yoke.cli.config import load_effective_yoke_config
 from yoke.cli.path_display import format_root_label
 from yoke.cli.providers.catalog import list_all_provider_model_choices
-from yoke.cli.providers.selection import resolve_cli_reasoning_effort
-from yoke.cli.providers.selection import parse_cli_model_ref
-from yoke.cli.render import OutputStream
-from yoke.cli.render import build_console
-from yoke.cli.runtime.selector.ui import can_use_keyboard_selector
-from yoke.cli.runtime.selector.ui import SelectorTableColumns
-from yoke.cli.runtime.selector.ui import select_table_item_interactive
-from yoke.cli.tools.policy import load_config_file
-from yoke.cli.tools.policy import PiConfig
-from yoke.cli.tools.policy import update_config_file
+from yoke.cli.providers.selection import (
+    parse_cli_model_ref,
+    resolve_cli_reasoning_effort,
+)
+from yoke.cli.render import OutputStream, build_console
+from yoke.cli.runtime.selector.ui import (
+    SelectorTableColumns,
+    can_use_keyboard_selector,
+    select_table_item_interactive,
+)
+from yoke.cli.tools.policy import PiConfig, load_config_file, update_config_file
 
 DEFAULT_ROOT = Path.cwd().absolute()
 
@@ -109,16 +107,13 @@ def set_default_model(
     return path
 
 
-def _prompt_for_default_model(
-    *,
-    root: Path,
-) -> str:
-    choices = list_all_provider_model_choices(args=CLIArgs(root=str(root)))
+def _prompt_for_default_model() -> str:
+    choices = list_all_provider_model_choices()
     if not choices:
         raise ValueError("No models advertised by providers.")
     qualified_ids = [choice.qualified_id for choice in choices]
     if can_use_keyboard_selector(sys.stdout):
-        selected = _select_model_interactive(qualified_ids, root=root)
+        selected = _select_model_interactive(qualified_ids)
         if selected is None:
             raise ValueError("Model selection cancelled.")
         return selected
@@ -140,11 +135,7 @@ def _select_model_by_number(qualified_ids: list[str]) -> str:
     return qualified_ids[selected - 1]
 
 
-def _select_model_interactive(
-    qualified_ids: list[str],
-    *,
-    root: Path,
-) -> str | None:
+def _select_model_interactive(qualified_ids: list[str]) -> str | None:
     index_width = max(3, len(str(len(qualified_ids))) + 2)
     model_width = max(
         len("Model"),
@@ -200,7 +191,7 @@ def print_model_inventory(
     table.add_column("Default")
     table.add_column("Context")
     table.add_column("Thinking")
-    choices = list_all_provider_model_choices(args=CLIArgs(root=str(root)))
+    choices = list_all_provider_model_choices()
     for choice in choices:
         is_default = effective_config.default_model == choice.qualified_id
         table.add_row(
@@ -281,7 +272,7 @@ def models_set(
 ) -> None:
     """Set the configured default model in yoke config."""
     try:
-        target_model = model or _prompt_for_default_model(root=root)
+        target_model = model or _prompt_for_default_model()
         path = set_default_model(
             target_model,
             root=root,

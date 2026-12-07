@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from yoke.agent.tools.apply_patch.types import AddFileOp
-from yoke.agent.tools.apply_patch.types import ApplyPatchError
-from yoke.agent.tools.apply_patch.types import DeleteFileOp
-from yoke.agent.tools.apply_patch.types import PatchChunk
-from yoke.agent.tools.apply_patch.types import PatchOperation
-from yoke.agent.tools.apply_patch.types import UpdateFileOp
+from yoke.agent.tools.apply_patch.types import (
+    AddFileOp,
+    ApplyPatchError,
+    DeleteFileOp,
+    PatchChunk,
+    PatchOperation,
+    UpdateFileOp,
+)
 
 
 class PatchParser:

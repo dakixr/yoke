@@ -1,5 +1,3 @@
-# ruff: noqa: D100, D103, S101
-
 from __future__ import annotations
 
 from yoke.cli.backend.events import agent_event, event_from_sse

@@ -1,19 +1,18 @@
 from __future__ import annotations
 
-# ruff: noqa: D100, D103, S101
-
 from typing import cast
 
 from yoke.agent.loop.tool_core import finalize_tool_result
-from yoke.agent.models import AgentContext
-from yoke.agent.models import Message
-from yoke.agent.models import ToolCall
-from yoke.agent.models import ToolFunction
-from yoke.agent.observability.tool_trace import ToolTraceContext
-from yoke.agent.observability.tool_trace import ToolTraceEntry
-from yoke.agent.observability.tool_trace import ToolTraceStore
-from yoke.agent.observability.tool_transcript import entries_from_messages
-from yoke.agent.observability.tool_transcript import merge_trace_entries
+from yoke.agent.models import AgentContext, Message, ToolCall, ToolFunction
+from yoke.agent.observability.tool_trace import (
+    ToolTraceContext,
+    ToolTraceEntry,
+    ToolTraceStore,
+)
+from yoke.agent.observability.tool_transcript import (
+    entries_from_messages,
+    merge_trace_entries,
+)
 
 
 def test_tool_transcript_does_not_attach_next_turn_answer_to_previous_tool() -> None:
@@ -109,7 +108,7 @@ def test_tool_transcript_keeps_provider_result_projection_provenance() -> None:
         tool_call.id,
         '{"ok":true,"command":["fd","*.py"],"output":["a.py"],"exit_code":0}',
     )
-    result._provider_result_projection = "fd"
+    result.set_provider_result_projection("fd")
 
     entries = entries_from_messages(
         [

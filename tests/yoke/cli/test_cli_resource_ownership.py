@@ -1,21 +1,21 @@
 from __future__ import annotations
 
-# ruff: noqa: D100, D101, D102, D103, S101
-
 from pathlib import Path
-from typing import ClassVar
+from typing import cast, override
 
 import pytest
 
 from yoke.agent.loop.agent import RuntimeAgent
 from yoke.agent.models import Message
 from yoke.agent.tools import LocalTool
+from yoke.agent.tools.base import Closeable
+from yoke.ai.providers.base import ProviderDefaults
 from yoke.cli.config import runtime as config_runtime
 
 
-class TrackingProvider:
-    supports_image_inputs: ClassVar[bool] = False
-    max_images_per_message: ClassVar[int | None] = None
+class TrackingProvider(ProviderDefaults):
+    supports_image_inputs = False
+    max_images_per_message = None
 
     def __init__(self, *, close_error: BaseException | None = None) -> None:
         self.close_calls = 0
@@ -29,6 +29,7 @@ class TrackingProvider:
         del messages, tools
         return Message.assistant("done")
 
+    @override
     def close(self) -> None:
         self.close_calls += 1
         if self.close_error is not None:
@@ -39,11 +40,13 @@ class ResourceTool(LocalTool):
     name = "resource"
     description = "Own one close-tracking resource."
 
+    @override
     def execute(self) -> dict[str, object]:
         return {"ok": True}
 
-    def owned_resources(self) -> tuple[object, ...]:
-        return (self._context["resource"],)
+    @override
+    def owned_resources(self) -> tuple[Closeable, ...]:
+        return (cast(Closeable, self._context["resource"]),)
 
 
 class TrackingResource:
@@ -98,19 +101,23 @@ def test_cli_construction_failure_closes_provider_and_keeps_original_error(
 
 
 def test_daemon_owned_runtime_closes_tools_then_current_provider(tmp_path, monkeypatch):
-    from .terminal_daemon_support import terminal_daemon
-    from yoke.cli.backend.headless import run_headless_prompt
     from io import StringIO
+
     from tests.yoke.daemon.support import eventually
+    from yoke.cli.backend.headless import run_headless_prompt
+
+    from .terminal_daemon_support import terminal_daemon
 
     closed = []
 
     class Provider(TrackingProvider):
+        @override
         def close(self):
             closed.append("provider")
             super().close()
 
     class Resource(TrackingResource):
+        @override
         def close(self):
             closed.append("tool")
             super().close()

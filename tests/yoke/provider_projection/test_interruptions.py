@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+from typing import override
 
 import pytest
 from rich.console import Console
@@ -23,6 +24,7 @@ from yoke.agent.models import ConversationEntry, Message
 from yoke.agent.session_tree import SessionTree
 from yoke.cli.backend.headless import projected_message
 from yoke.cli.render.scrollback import print_session_scrollback
+from yoke.http.models.session import ControlProjectedMessage
 from yoke.http.services.projectors import project_entry
 from yoke.session import SessionStore
 from yoke.session.interrupt import interrupted_turn_snapshot
@@ -34,6 +36,7 @@ def _dump(messages):
 
 def test_five_fast_messages_collapse_each_interruption_run():
     class InterruptedProvider(RecordingProvider):
+        @override
         def complete(self, messages, tools):
             response = super().complete(messages, tools)
             if len(self.records) <= 5:
@@ -128,19 +131,23 @@ def test_web_and_cli_show_only_interrupted_marker(kind):
     entry = ConversationEntry(
         kind=kind, message=Message.assistant(INTERRUPTED_TURN_NOTICE)
     )
-    public = project_entry(entry).model_dump(mode="json", by_alias=True)
+    projected = project_entry(entry)
+    public = projected.model_dump(mode="json", by_alias=True)
     assert public["type"] == "control"
     assert public["kind"] == "control"
     assert public["control"] == "interrupted"
     assert public["text"] is None
-    message = projected_message(public)
+    message = projected_message(projected)
     assert message is not None
     assert message == Message.system(INTERRUPTED_RESPONSE_NOTE)
     output = io.StringIO()
     print_session_scrollback(Console(file=output, color_system=None), [message])
     assert output.getvalue() == "Interrupted\n"
     # Other control events still stay out of terminal scrollback.
-    assert projected_message({"type": "control", "control": "skill_event"}) is None
+    skill_event = ControlProjectedMessage(
+        id="entry", time_created="now", kind="control", control="skill_event"
+    )
+    assert projected_message(skill_event) is None
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS)

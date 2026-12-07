@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import unittest
-from typing import Any
+from typing import Any, override
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -30,6 +30,7 @@ class DroppedToolsNative(FixtureNative):
             "output": "launched",
         }
 
+    @override
     async def respond(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path.endswith("/tool-call/recovered"):
@@ -156,7 +157,7 @@ class ReconciliationTests(unittest.IsolatedAsyncioTestCase):
                 updates: list[dict[str, Any]] = []
                 conn = AsyncMock()
 
-                async def collect(session_id, update):
+                async def collect(session_id, update, updates=updates):
                     s.SessionNotification.model_validate(
                         {"sessionId": session_id, "update": update}
                     )

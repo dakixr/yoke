@@ -8,10 +8,11 @@ from pathlib import Path
 import httpx
 import pytest
 
-from yoke.acp.bridge import YokeAcpAgent
 from tests.yoke.acp.test_native_input import Connection, ReceiptNative
 from tests.yoke.acp.test_prompting import resource
 from tests.yoke.http.test_attachment_continuation import RecordingProvider, app_for
+from yoke.acp.bridge import YokeAcpAgent
+from yoke.acp.native import object_field
 
 
 @pytest.mark.parametrize("indexed", [False, True])
@@ -53,7 +54,7 @@ def test_early_cancel_preserves_input_for_the_next_correction(
                 return await original_request(method, path, **kwargs)
 
             try:
-                data = await native.data(
+                data = await native.record(
                     "POST",
                     "session",
                     json={
@@ -96,7 +97,7 @@ def test_early_cancel_preserves_input_for_the_next_correction(
                         await asyncio.wait_for(entered.wait(), 3)
                         cancelling = asyncio.create_task(agent.cancel("early-session"))
                         await asyncio.wait_for(
-                            agent.active["early-session"]["wake"].wait(), 3
+                            agent.active["early-session"].wake.wait(), 3
                         )
                         release.set()
                         # Admission and logical interruption must happen even
@@ -128,9 +129,8 @@ def test_early_cancel_preserves_input_for_the_next_correction(
                     "first",
                     "second",
                 ]
-                assert (await native.data("GET", "session/early-session"))["queue"][
-                    "total"
-                ] == 0
+                session = await native.record("GET", "session/early-session")
+                assert object_field(session, "queue")["total"] == 0
             finally:
                 release.set()
                 provider.release.set()

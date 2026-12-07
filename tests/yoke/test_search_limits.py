@@ -1,16 +1,11 @@
 from __future__ import annotations
 
-# ruff: noqa: D100, D103, S101
-
 from pathlib import Path
-from typing import Any
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
-from yoke.agent.tools import FindTool
-from yoke.agent.tools import GrepTool
-from yoke.agent.tools import LsTool
+from yoke.agent.tools import FindTool, GrepTool, LsTool
 from yoke.agent.tools.base import WorkspaceTool
 
 

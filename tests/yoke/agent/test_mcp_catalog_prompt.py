@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-# ruff: noqa: D100, D101, D102, D103, S101
-
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import override
 
 import pytest
 
@@ -17,7 +16,7 @@ from yoke.agent.tools.context import (
     ToolRegistrationResult,
     ToolSessionContext,
 )
-from yoke.ai.providers.base import Provider
+from yoke.ai.providers.base import ProviderDefaults
 from yoke.cli.bootstrap.config import resolve_agent_config
 from yoke.mcp.config import (
     McpServerConfig,
@@ -27,12 +26,16 @@ from yoke.mcp.config import (
 )
 
 
-class StubProvider(Provider):
+class StubProvider(ProviderDefaults):
     provider_name = "stub"
     supports_image_inputs = False
 
     def __init__(self, model: str = "stub-model") -> None:
         self.config = SimpleNamespace(model=model)
+
+    @override
+    def current_model_id(self) -> str | None:
+        return self.config.model
 
     def complete(
         self,

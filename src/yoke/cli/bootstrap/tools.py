@@ -7,10 +7,12 @@ from pathlib import Path
 from yoke.agent.capabilities import create_builtin_capabilities
 from yoke.agent.tools import ToolRegistrationContext
 from yoke.cli.bootstrap.plugin_loader import load_tools_from_directory
-from yoke.cli.bootstrap.types import LoadedTool
-from yoke.cli.bootstrap.types import LoadedToolGroup
-from yoke.cli.bootstrap.types import LoadedSystemMessage
-from yoke.cli.bootstrap.types import ToolSourceKind
+from yoke.cli.bootstrap.types import (
+    LoadedSystemMessage,
+    LoadedTool,
+    LoadedToolGroup,
+    ToolSourceKind,
+)
 
 
 def load_tools(

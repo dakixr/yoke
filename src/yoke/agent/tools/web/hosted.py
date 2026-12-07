@@ -6,13 +6,12 @@ import secrets
 from collections.abc import Callable
 
 from yoke.agent.models import Message
-from yoke.ai.providers.base import Provider
-from yoke.ai.providers.base import ProviderError
-from yoke.ai.providers.base import complete_with_cancel
 from yoke.ai.providers.base import (
-    fork_provider,
     CancellableProvider,
-    close_provider,
+    Provider,
+    ProviderError,
+    complete_with_cancel,
+    fork_provider,
     provider_identity,
 )
 
@@ -28,7 +27,7 @@ concisely, include direct source links, and clearly identify uncertainty.
 """
 
 
-def supports_hosted_web_search(provider: object) -> bool:
+def supports_hosted_web_search(provider: Provider) -> bool:
     """Return whether the active provider exposes Codex hosted search."""
     return provider_identity(provider).name == "codex" and isinstance(
         provider, CancellableProvider
@@ -69,11 +68,9 @@ def hosted_web_research(
         }
     finally:
         if isolated_provider is not provider:
-            close_provider(isolated_provider)
+            isolated_provider.close()
 
 
 def _reset_isolated_session(provider: Provider) -> None:
     """Detach a forked hosted request from the parent's response chain."""
-    set_session_id = getattr(provider, "set_session_id", None)
-    if callable(set_session_id):
-        set_session_id(f"hosted-web-{secrets.token_hex(12)}")
+    provider.set_session_id(f"hosted-web-{secrets.token_hex(12)}")

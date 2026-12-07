@@ -9,6 +9,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
 from pathlib import Path
 from threading import Thread
+from typing import override
 
 playwright_api = import_module("playwright.sync_api")
 expect = playwright_api.expect
@@ -58,7 +59,8 @@ FIXTURE = """async () => {
 class QuietHandler(SimpleHTTPRequestHandler):
     """Serve the fixture assets without logging one line per module."""
 
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002, D102
+    @override
+    def log_message(self, format: str, *args: object) -> None:
         return
 
 

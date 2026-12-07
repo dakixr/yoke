@@ -3,7 +3,6 @@
 from yoke.agent.models import Message
 from yoke.http.models.session import ProjectedMessage
 
-
 TOKEN = "perf-test"
 
 
@@ -12,9 +11,7 @@ def auth_headers() -> dict[str, str]:
 
 
 def projected_text(item: ProjectedMessage) -> str:
-    if item.type == "user":
-        content = item.content
-    elif item.type == "assistant":
+    if item.type == "user" or item.type == "assistant":
         content = item.content
     else:
         return ""

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import unittest
-from typing import Any
+from typing import Any, override
 
 import httpx
 
 from yoke.acp.native import NativeClient
+from yoke.acp.observation.hub import HubEvent, StreamEvent
 from yoke.acp.process_monitor import ProcessMonitor
 
 
@@ -77,6 +78,7 @@ class MockNative(NativeClient):
             raise AssertionError(path)
         return httpx.Response(200, json={"data": data})
 
+    @override
     async def events(
         self, queue: asyncio.Queue[dict[str, Any]], ready: asyncio.Event
     ) -> None:
@@ -94,10 +96,12 @@ class MockNative(NativeClient):
 
 
 class ProcessMonitorTests(unittest.IsolatedAsyncioTestCase):
+    @override
     async def asyncSetUp(self) -> None:
         self.native = MockNative()
         self.messages: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
 
+    @override
     async def asyncTearDown(self) -> None:
         self.native.fetch_release.set()
         self.native.snapshot_release.set()
@@ -230,7 +234,7 @@ class ProcessMonitorTests(unittest.IsolatedAsyncioTestCase):
         await self.native.process_monitor.track("owner", 7, "call", broken)
         self.assertFalse(self.native.process_monitor._observed)
         await self.native.close()
-        self.assertIsNone(self.native.process_monitor._watch_task)
+        self.assertFalse(self.native.process_monitor.active)
 
     async def test_update_callback_failure_retires_observer(self) -> None:
         received: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
@@ -252,7 +256,7 @@ class ProcessMonitorTests(unittest.IsolatedAsyncioTestCase):
             "unknown",
         )
         await self.native.close()
-        self.assertIsNone(self.native.process_monitor._watch_task)
+        self.assertFalse(self.native.process_monitor.active)
 
     async def test_output_is_bounded(self) -> None:
         self.native.items[0] = process(tail="x" * 9000 + "final error detail")
@@ -275,9 +279,12 @@ class ProcessMonitorTests(unittest.IsolatedAsyncioTestCase):
         processed = asyncio.Event()
         received = 0
 
-        async def receipt(event: dict[str, object] | None) -> None:
+        async def receipt(event: HubEvent) -> None:
             nonlocal received
-            if event is not None and event.get("type") == "session.message.updated":
+            if (
+                isinstance(event, StreamEvent)
+                and event.type == "session.message.updated"
+            ):
                 received += 1
                 if received == 5:
                     processed.set()

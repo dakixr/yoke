@@ -2,20 +2,18 @@
 
 from __future__ import annotations
 
-from yoke.session.workspace import require_workspace
-
-
 from collections.abc import Callable
-from threading import Lock
-from threading import Thread
+from threading import Lock, Thread
 
-from yoke.cli.image_input import ImageAttachment, build_user_message
-from yoke.cli.interactive.common import PendingPrompt
-from yoke.cli.interactive.common import PromptCliState
-from yoke.cli.interactive.queue.mutations import consume_pending_images
-from yoke.cli.interactive.queue.mutations import observe_prompt_submission
-from yoke.cli.interactive.queue.mutations import queue_prompt_submission
 from yoke.cli.backend.daemon import DaemonActiveSession
+from yoke.cli.image_input import ImageAttachment, build_user_message
+from yoke.cli.interactive.common import PendingPrompt, PromptCliState
+from yoke.cli.interactive.queue.mutations import (
+    consume_pending_images,
+    observe_prompt_submission,
+    queue_prompt_submission,
+)
+from yoke.session.workspace import require_workspace
 
 
 def submit_prompt_toolkit_prompt(

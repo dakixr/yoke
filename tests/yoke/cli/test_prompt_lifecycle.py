@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass
 from threading import Event, Lock, Thread, get_ident
-import time
-from typing import Any, cast
+from typing import Any, cast, override
+
 from yoke.cli.interactive.common import PromptCliState
-from yoke.cli.interactive.prompt.lifecycle import PromptLifecycleConfig
-from yoke.cli.interactive.prompt.lifecycle import run_persistent_prompt_application
+from yoke.cli.interactive.prompt.lifecycle import (
+    PromptLifecycleConfig,
+    run_persistent_prompt_application,
+)
 
 
 @dataclass
@@ -132,7 +135,7 @@ def test_one_application_serializes_submission_off_ui_loop() -> None:
             prompt_session=cast(Any, session),
             completer=cast(Any, None),
             key_bindings=cast(Any, None),
-            bottom_toolbar=lambda: [],
+            bottom_toolbar=list,
             scrollback=cast(Any, scrollback),
             process_submission=process,
             persist_exit=lambda: persisted.append(None),
@@ -152,6 +155,7 @@ def test_one_application_serializes_submission_off_ui_loop() -> None:
 
 
 class _AbruptApp(_App):
+    @override
     def run(self, *, pre_run) -> str:
         self.run_count += 1
 
@@ -171,6 +175,7 @@ class _AbruptApp(_App):
 
 
 class _PersistenceRaceApp(_AbruptApp):
+    @override
     def run(self, *, pre_run) -> str:
         self.run_count += 1
 
@@ -217,7 +222,7 @@ def test_abrupt_exit_waits_for_submission_before_persisting() -> None:
             prompt_session=cast(Any, session),
             completer=cast(Any, None),
             key_bindings=cast(Any, None),
-            bottom_toolbar=lambda: [],
+            bottom_toolbar=list,
             scrollback=cast(Any, scrollback),
             process_submission=process,
             persist_exit=lambda: events.append("persisted"),
@@ -261,7 +266,7 @@ def test_abrupt_exit_joins_inflight_persistence_without_duplicate_write() -> Non
             prompt_session=cast(Any, session),
             completer=cast(Any, None),
             key_bindings=cast(Any, None),
-            bottom_toolbar=lambda: [],
+            bottom_toolbar=list,
             scrollback=cast(Any, scrollback),
             process_submission=process,
             persist_exit=persist,

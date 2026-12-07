@@ -6,8 +6,10 @@ import threading
 from pathlib import Path
 
 from yoke.cli.image_input import ImageAttachment
-from yoke.cli.interactive.prompt.clipboard import ClipboardPasteResult
-from yoke.cli.interactive.prompt.clipboard import start_clipboard_paste
+from yoke.cli.interactive.prompt.clipboard import (
+    ClipboardPasteResult,
+    start_clipboard_paste,
+)
 
 
 def test_clipboard_probe_runs_outside_caller_thread(monkeypatch) -> None:
@@ -19,7 +21,7 @@ def test_clipboard_probe_runs_outside_caller_thread(monkeypatch) -> None:
     def probe_image() -> None:
         started.set()
         release.wait(timeout=5)
-        return None
+        return
 
     monkeypatch.setattr(
         "yoke.cli.interactive.prompt.clipboard.paste_image_from_clipboard",

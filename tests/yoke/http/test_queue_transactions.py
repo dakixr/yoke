@@ -2,14 +2,15 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Barrier
-from threading import Event
+from threading import Barrier, Event
 
-from yoke.session.queue import PersistedPendingInput
-from yoke.session.queue import PersistedPromptQueue
-from yoke.session.queue import load_prompt_queue_snapshot
-from yoke.session.queue import prompt_queue_transaction
-from yoke.session.queue import write_prompt_queue_snapshot
+from yoke.session.queue import (
+    PersistedPendingInput,
+    PersistedPromptQueue,
+    load_prompt_queue_snapshot,
+    prompt_queue_transaction,
+    write_prompt_queue_snapshot,
+)
 
 
 def test_interleaved_queue_transactions_preserve_both_mutations(

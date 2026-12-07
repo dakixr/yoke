@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import Literal, NotRequired, TypedDict
 
 from yoke.agent.tools.command_process import (
     CommandProcessManager,
@@ -18,6 +18,49 @@ from yoke.agent.tools.processes.cursor import (
     encode_cursor,
 )
 from yoke.agent.tools.processes.models import ProcessReadRequest
+
+
+class ProcessPage(TypedDict):
+    """One readable output page, in tool-result key order."""
+
+    ok: Literal[True]
+    session_id: int
+    status: Literal["running", "exited", "failed"]
+    running: bool
+    exit_code: int | None
+    timed_out: bool
+    output: str
+    elapsed_seconds: float
+    cursor: str
+    has_more_output: bool
+    gap: bool
+    next_tool: NotRequired[Literal["process_read"]]
+
+
+class ProcessPageError(TypedDict):
+    """A session whose cursor or output could not be read."""
+
+    ok: Literal[False]
+    session_id: int
+    error: str
+
+
+type ProcessItem = ProcessPage | ProcessPageError
+"""One ``process_read`` item, discriminated by ``ok``."""
+
+type ProcessReadReason = Literal[
+    "deadline", "cancelled", "error", "snapshot", "completed", "output"
+]
+
+
+class ProcessReadResult(TypedDict):
+    """A ``process_read`` result, in tool-result key order."""
+
+    ok: bool
+    reason: ProcessReadReason
+    items: list[ProcessItem]
+    cancelled: NotRequired[Literal[True]]
+    error: NotRequired[str]
 
 
 def _position(
@@ -46,7 +89,7 @@ def page(
     manager: CommandProcessManager,
     cursor: ProcessPosition,
     budget: int,
-) -> dict[str, Any]:
+) -> ProcessPage:
     """Read retained output without consuming it or advancing past unseen bytes."""
     snapshot, history = manager.observe_output(
         cursor.session_id, after_seq=cursor.after_seq, limit=100
@@ -83,7 +126,7 @@ def page(
             seq, offset = min(truncated_before_seq, latest_seq), 0
     running = snapshot.status == "running"
     has_more = seq < latest_seq or offset > 0
-    result: dict[str, Any] = {
+    result: ProcessPage = {
         "ok": True,
         "session_id": cursor.session_id,
         "status": snapshot.status,
@@ -114,20 +157,20 @@ def _state(
         len(chunk.text.encode("utf-8")) > (offset if index == 0 else 0)
         for index, chunk in enumerate(history.chunks)
     )
-    return snapshot, available or seq < history.latest_seq and not history.chunks
+    return snapshot, available or (seq < history.latest_seq and not history.chunks)
 
 
 def _read_items(
     manager: CommandProcessManager, request: ProcessReadRequest
-) -> list[dict[str, Any]]:
-    items: list[dict[str, Any]] = []
+) -> list[ProcessItem]:
+    items: list[ProcessItem] = []
     per_session, extra = divmod(request.max_bytes, len(request.sessions))
     for index, cursor in enumerate(request.sessions):
         try:
             position = decode_cursor(cursor.session_id, cursor.cursor)
             item = page(manager, position, per_session + (index < extra))
             if not item["running"]:
-                manager._complete(cursor.session_id)
+                manager.complete(cursor.session_id)
             items.append(item)
         except (ValueError, OSError, RuntimeError) as exc:
             items.append(
@@ -141,12 +184,12 @@ def read_processes(
     request: ProcessReadRequest,
     *,
     cancel_requested: Callable[[], bool] | None = None,
-) -> dict[str, Any]:
+) -> ProcessReadResult:
     """Wait on runtime events, never on additional model-generated polling calls."""
     deadline = time.monotonic() + request.wait_ms / 1000
     changed = threading.Event()
     unsubscribe = manager.subscribe(changed.set)
-    reason = "deadline"
+    reason: ProcessReadReason = "deadline"
     try:
         while True:
             # Clear before inspection so an event racing with inspection is retained.
@@ -166,10 +209,8 @@ def read_processes(
                 reason = "snapshot"
                 break
             finished = [snapshot.status != "running" for snapshot, _ in states]
-            if (
-                all(finished)
-                or request.until == "output_or_completion"
-                and any(finished)
+            if all(finished) or (
+                request.until == "output_or_completion" and any(finished)
             ):
                 reason = "completed"
                 break
@@ -188,16 +229,14 @@ def read_processes(
         items = _read_items(manager, request)
         if any(not item["ok"] for item in items):
             reason = "error" if reason != "cancelled" else reason
-        result = {
+        result: ProcessReadResult = {
             "ok": reason not in {"error", "cancelled"},
             "reason": reason,
             "items": items,
         }
         if reason == "cancelled":
-            result.update(
-                cancelled=True,
-                error="Process read cancelled; processes were not stopped",
-            )
+            result["cancelled"] = True
+            result["error"] = "Process read cancelled; processes were not stopped"
         return result
     finally:
         unsubscribe()

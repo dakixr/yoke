@@ -6,13 +6,14 @@ import logging
 import time
 from pathlib import Path
 from threading import Lock
-from typing import Any
 
+from yoke.ai.providers.base import ProviderModelInfo
 from yoke.ai.providers.model_selection import (
     compatible_reasoning_effort_for_model,
     default_reasoning_effort_for_model,
 )
 from yoke.ai.providers.resolution import (
+    ProviderReadiness,
     available_provider_names,
     list_provider_models,
     list_provider_readiness,
@@ -39,8 +40,8 @@ class CatalogService:
 
     def __init__(self) -> None:
         self._cache_lock = Lock()
-        self._readiness_cache: tuple[float, tuple[Any, ...]] | None = None
-        self._model_cache: dict[str, tuple[float, tuple[Any, ...]]] = {}
+        self._readiness_cache: tuple[float, tuple[ProviderReadiness, ...]] | None = None
+        self._model_cache: dict[str, tuple[float, tuple[ProviderModelInfo, ...]]] = {}
 
     def providers(self, *, directory: str | None) -> ProviderListResponse:
         location = _location(directory)
@@ -113,23 +114,21 @@ class CatalogService:
                         f"Model catalog for {provider_name!r} is unavailable.",
                     ) from exc
                 continue
-            for model in models or []:
-                data.append(
-                    ModelInfo(
-                        id=model.id,
-                        provider=provider_name,
-                        name=model.display_name,
-                        reasoning_efforts=list(model.thinking_levels),
-                        default_reasoning_effort=default_reasoning_effort_for_model(
-                            model
-                        ),
-                        capabilities=ModelCapabilities(
-                            images=model.supports_image_inputs,
-                            tools=True,
-                        ),
-                        context_window_tokens=model.context_window_tokens,
-                    )
+            data.extend(
+                ModelInfo(
+                    id=model.id,
+                    provider=provider_name,
+                    name=model.display_name,
+                    reasoning_efforts=list(model.thinking_levels),
+                    default_reasoning_effort=default_reasoning_effort_for_model(model),
+                    capabilities=ModelCapabilities(
+                        images=model.supports_image_inputs,
+                        tools=True,
+                    ),
+                    context_window_tokens=model.context_window_tokens,
                 )
+                for model in models or []
+            )
         if search:
             needle = search.casefold()
             data = [
@@ -142,7 +141,7 @@ class CatalogService:
         data.sort(key=lambda item: (item.provider, item.name.casefold(), item.id))
         return ModelListResponse(location=location, data=data)
 
-    def _provider_readiness(self) -> tuple[Any, ...]:
+    def _provider_readiness(self) -> tuple[ProviderReadiness, ...]:
         now = time.monotonic()
         with self._cache_lock:
             cached = self._readiness_cache
@@ -153,7 +152,7 @@ class CatalogService:
             self._readiness_cache = (now, values)
         return values
 
-    def _provider_models(self, provider_name: str) -> tuple[Any, ...]:
+    def _provider_models(self, provider_name: str) -> tuple[ProviderModelInfo, ...]:
         now = time.monotonic()
         with self._cache_lock:
             cached = self._model_cache.get(provider_name)

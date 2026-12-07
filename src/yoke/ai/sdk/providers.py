@@ -1,4 +1,4 @@
-"""SDK provider discovery and construction with Yoke provider semantics."""
+"""SDK provider discovery and construction backed by yoke.ai.providers.resolution."""
 
 from __future__ import annotations
 
@@ -6,14 +6,14 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from yoke.ai.providers.base import Provider
-from yoke.ai.providers.base import ProviderModelInfo
+from yoke.ai.providers.base import Provider, ProviderModelInfo
 from yoke.ai.providers.model_selection import default_reasoning_effort_for_model
-from yoke.ai.providers.resolution import available_provider_names
-from yoke.ai.providers.resolution import build_provider
-from yoke.ai.providers.resolution import list_provider_models
-from yoke.ai.providers.resolution import parse_provider_ref
-from yoke.ai.providers.resolution import provider_status
+from yoke.ai.providers.resolution import (
+    ProviderRef,
+    build_provider,
+    parse_provider_ref,
+    provider_readiness,
+)
 
 DEFAULT_BUILTIN_PROVIDER_SELECTION = "codex:gpt-6.1-sol:medium"
 
@@ -29,10 +29,9 @@ class BuiltinProviderModelStatus:
     @property
     def selection(self) -> str:
         """Return the provider-qualified default selection."""
-        base = f"{self.provider_name}:{self.model.id}"
-        if self.default_thinking_effort is None:
-            return base
-        return f"{base}:{self.default_thinking_effort}"
+        return ProviderRef(
+            self.provider_name, self.model.id, self.default_thinking_effort
+        ).qualified_name
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,14 +52,12 @@ def builtin_provider_status(
     home: Path | str | None = None,
 ) -> tuple[BuiltinProviderStatus, ...]:
     """Return readiness and model metadata for every known provider."""
-    resolved_home = (Path.home() if home is None else Path(home)).resolve()
     statuses: list[BuiltinProviderStatus] = []
-    for name in available_provider_names(home=resolved_home):
-        readiness = provider_status(name, env=env, home=resolved_home)
-        models = tuple(list_provider_models(name, env=env, home=resolved_home) or ())
+    for readiness in provider_readiness(env=env, home=home):
+        models = readiness.models
         model_statuses = tuple(
             BuiltinProviderModelStatus(
-                provider_name=name,
+                provider_name=readiness.provider_name,
                 model=model.model_copy(deep=True),
                 default_thinking_effort=default_reasoning_effort_for_model(model),
             )
@@ -72,13 +69,17 @@ def builtin_provider_status(
         )
         statuses.append(
             BuiltinProviderStatus(
-                name=name,
+                name=readiness.provider_name,
                 ready=readiness.ready,
                 missing_env=(
                     () if readiness.ready else (readiness.reason or "unavailable",)
                 ),
                 default_model=default.id if default is not None else "",
-                default_selection=_selection(name, default, default_effort),
+                default_selection=ProviderRef(
+                    readiness.provider_name,
+                    default.id if default is not None else None,
+                    default_effort,
+                ).qualified_name,
                 models=model_statuses,
             )
         )
@@ -136,22 +137,17 @@ def available_builtin_providers(
 def _default_model(
     models: tuple[ProviderModelInfo, ...], configured: str | None
 ) -> ProviderModelInfo | None:
-    if configured is not None:
-        selected = next((model for model in models if model.id == configured), None)
-        if selected is not None:
-            return selected
+    if (
+        configured is not None
+        and (
+            selected := next(
+                (model for model in models if model.id == configured), None
+            )
+        )
+        is not None
+    ):
+        return selected
     return models[0] if models else None
-
-
-def _selection(
-    name: str,
-    model: ProviderModelInfo | None,
-    effort: str | None,
-) -> str:
-    if model is None:
-        return name
-    base = f"{name}:{model.id}"
-    return base if effort is None else f"{base}:{effort}"
 
 
 def _print_status(status: BuiltinProviderStatus) -> None:

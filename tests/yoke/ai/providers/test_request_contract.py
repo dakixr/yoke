@@ -1,6 +1,5 @@
 """Byte contracts captured at 107c74c before provider consolidation."""
 
-# ruff: noqa: S101
 from __future__ import annotations
 
 import json
@@ -12,19 +11,19 @@ import pytest
 from websockets.protocol import State
 
 from yoke.agent.models import Message, ToolCall, ToolFunction
+from yoke.ai.providers.codex.subscription import (
+    CodexSubscriptionConfig,
+    CodexSubscriptionProvider,
+    OAuthCredentials,
+)
+from yoke.ai.providers.codex.websocket.config import CodexConfig
+from yoke.ai.providers.codex.websocket.provider import CodexProvider
 from yoke.ai.providers.openai_compat import (
     OpenAICompatibleConfig,
     OpenAICompatibleProvider,
 )
 from yoke.ai.providers.opencode_go import OpenCodeGoConfig, OpenCodeGoProvider
 from yoke.ai.providers.zai import ZAIConfig, ZAIProvider
-from yoke.ai.providers.codex.subscription import (
-    CodexSubscriptionConfig,
-    CodexSubscriptionProvider,
-    OAuthCredentials,
-)
-from yoke.ai.providers.codex.websocket.provider import CodexProvider
-from yoke.ai.providers.codex.websocket.config import CodexConfig
 
 FIXTURES = Path(__file__).with_name("fixtures") / "request_contract.json"
 KINDS = ("openai", "zai", "go-chat", "go-responses", "codex-http", "codex-ws")

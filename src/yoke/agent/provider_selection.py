@@ -2,23 +2,25 @@
 
 from __future__ import annotations
 
-from contextlib import suppress
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from typing import override
 
 from yoke.agent.budget import rebind_context_manager_budget
-from yoke.agent.context import ContextManager
 from yoke.agent.loop.agent import RuntimeAgent
+from yoke.agent.models import Message
 from yoke.agent.provider_transition import prepare_context_for_provider
-from yoke.ai.providers.base import ModelCatalogProvider
 from yoke.ai.providers.base import (
+    ModelCatalogProvider,
+    Provider,
+    ProviderDefaults,
     ProviderModelInfo,
-    BaseProvider,
-    close_provider,
     provider_identity,
 )
 from yoke.ai.providers.model_selection import compatible_reasoning_effort_for_model
+from yoke.ai.providers.plugin_adapter import PluginProvider, provider_backend
 from yoke.ai.providers.resolution import build_provider
 
 
@@ -32,19 +34,29 @@ class ProviderSessionState:
     context_window_tokens: int | None = None
 
 
-@dataclass(slots=True)
-class TargetModelProvider:
+class TargetModelProvider(ProviderDefaults):
     """Lightweight provider metadata for pre-switch budget checks."""
 
-    provider_name: str
-    model_info: ProviderModelInfo
+    def __init__(self, *, provider_name: str, model_info: ProviderModelInfo) -> None:
+        self.provider_name = provider_name
+        self.model_info = model_info
+
+    def complete(
+        self, messages: list[Message], tools: list[dict[str, object]]
+    ) -> Message:
+        """Reject completions; this provider only describes a target model."""
+        del messages, tools
+        raise RuntimeError("A target model description cannot complete requests.")
 
     def list_models(self) -> list[ProviderModelInfo]:
+        """Return the target model."""
         return [self.model_info]
 
+    @override
     def current_model_id(self) -> str | None:
         return self.model_info.id
 
+    @override
     def current_model_info(self) -> ProviderModelInfo | None:
         return self.model_info
 
@@ -80,15 +92,15 @@ def provider_session_state_from_values(
     )
 
 
-def capture_provider_session_state(agent: object) -> ProviderSessionState:
-    """Capture the active provider and model snapshot from an agent."""
-    provider = getattr(agent, "provider", None)
-    if provider is None:
-        return ProviderSessionState()
+def capture_provider_session_state(provider: Provider) -> ProviderSessionState:
+    """Capture the active provider and model snapshot."""
     identity = provider_identity(provider)
-    provider_name = (
-        identity.name if identity.name != "unknown" else provider.__class__.__name__
-    )
+    if isinstance(provider, PluginProvider):
+        provider_name = provider.registration_name
+    else:
+        provider_name = (
+            identity.name if identity.name != "unknown" else type(provider).__name__
+        )
     reasoning_effort = identity.reasoning_effort
     return provider_session_state_from_values(
         provider_name=provider_name,
@@ -99,13 +111,13 @@ def capture_provider_session_state(agent: object) -> ProviderSessionState:
 
 
 def set_agent_model(
-    agent: object,
+    agent: RuntimeAgent,
     *,
     model_id: str,
     reasoning_effort: str | None = None,
 ) -> ProviderSessionState:
     """Switch the active model on the current provider."""
-    provider = getattr(agent, "provider", None)
+    provider = agent.provider
     if not isinstance(provider, ModelCatalogProvider):
         raise ValueError("The current provider does not support model switching.")
     target_provider = _target_provider_for_model(provider, model_id=model_id)
@@ -118,13 +130,6 @@ def set_agent_model(
     )
     try:
         provider.set_model(model_id, reasoning_effort=resolved_effort)
-        if not isinstance(provider, BaseProvider):
-            provider_config = getattr(provider, "config", None)
-            if provider_config is not None and hasattr(
-                provider_config, "reasoning_effort"
-            ):
-                with suppress(AttributeError, TypeError):
-                    setattr(provider_config, "reasoning_effort", resolved_effort)
     except Exception:
         with suppress(Exception):
             if source_model_id is not None:
@@ -132,36 +137,30 @@ def set_agent_model(
         if transition is not None:
             transition.rollback()
         raise
-    context_manager = _agent_context_manager(agent)
-    if context_manager is not None:
-        rebind_context_manager_budget(context_manager, provider=provider)
-    return capture_provider_session_state(agent)
+    rebind_context_manager_budget(agent.context_manager, provider=provider)
+    return capture_provider_session_state(agent.provider)
 
 
 def switch_agent_provider_model(
-    agent: object,
+    agent: RuntimeAgent,
     *,
     provider_name: str,
     model_id: str,
     reasoning_effort: str | None = None,
     session_id: str | None = None,
     home: Path | None = None,
-    retire_previous: Callable[[object], None] | None = None,
+    retire_previous: Callable[[Provider], None] | None = None,
 ) -> ProviderSessionState:
     """Switch provider and model while preserving the current conversation."""
     normalized_provider = provider_name.strip().lower()
     normalized_model = model_id.strip()
     if not normalized_provider or not normalized_model:
         raise ValueError("Provider and model must be non-empty.")
-    if _current_provider_name(agent) == normalized_provider:
+    if _current_provider_name(agent.provider) == normalized_provider:
         return set_agent_model(
             agent,
             model_id=normalized_model,
             reasoning_effort=reasoning_effort,
-        )
-    if not isinstance(agent, RuntimeAgent):
-        raise ValueError(
-            "Cross-provider model switching requires a RuntimeAgent-backed session."
         )
     qualified = f"{normalized_provider}:{normalized_model}"
     if reasoning_effort:
@@ -172,6 +171,9 @@ def switch_agent_provider_model(
         home=home or Path.home(),
     )
     previous_provider = agent.provider
+    same_backend = provider_backend(previous_provider) is provider_backend(
+        target_provider
+    )
     transition = None
     try:
         transition = prepare_context_for_provider(
@@ -191,35 +193,31 @@ def switch_agent_provider_model(
                     agent.context_manager,
                     provider=previous_provider,
                 )
-        with suppress(Exception):
-            close_provider(target_provider)
+        if not same_backend:
+            with suppress(Exception):
+                target_provider.close()
         raise
-    if retire_previous is not None:
-        retire_previous(previous_provider)
-    else:
-        with suppress(Exception):
-            close_provider(previous_provider)
-    return capture_provider_session_state(agent)
+    if not same_backend:
+        if retire_previous is not None:
+            retire_previous(previous_provider)
+        else:
+            with suppress(Exception):
+                previous_provider.close()
+    return capture_provider_session_state(agent.provider)
 
 
-def _provider_context_window_tokens(provider: object) -> int | None:
+def _provider_context_window_tokens(provider: Provider) -> int | None:
     if not isinstance(provider, ModelCatalogProvider):
         return None
     model_info = provider.current_model_info()
     return model_info.context_window_tokens if model_info is not None else None
 
 
-def _current_provider_name(agent: object) -> str | None:
-    provider = getattr(agent, "provider", None)
+def _current_provider_name(provider: Provider) -> str | None:
+    if isinstance(provider, PluginProvider):
+        return provider.registration_name
     provider_name = provider_identity(provider).name
-    if not isinstance(provider_name, str) or not provider_name.strip():
-        return None
-    return provider_name.strip().lower()
-
-
-def _agent_context_manager(agent: object) -> ContextManager | None:
-    context_manager = getattr(agent, "context_manager", None)
-    return context_manager if isinstance(context_manager, ContextManager) else None
+    return provider_name.strip().lower() or None
 
 
 def _target_provider_for_model(

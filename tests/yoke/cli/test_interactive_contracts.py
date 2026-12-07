@@ -6,6 +6,7 @@ import io
 from dataclasses import replace
 from queue import Queue
 from threading import Event, Lock, Thread
+from typing import override
 from unittest.mock import Mock
 
 import pytest
@@ -14,11 +15,11 @@ from prompt_toolkit.document import Document
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.key_binding.key_bindings import _parse_key
 
-from yoke.agent.loop import AgentStoppedError
+from yoke.agent.loop import AgentStoppedError, RuntimeAgent
 from yoke.agent.models import Message
+from yoke.cli.backend.values import ActiveSessionRef
 from yoke.cli.config.resources import close_quietly
 from yoke.cli.interactive import commands
-from yoke.agent.loop import RuntimeAgent
 from yoke.cli.interactive.basic import _start_basic_turn
 from yoke.cli.interactive.command_host import CommandCallbacks
 from yoke.cli.interactive.common import (
@@ -39,10 +40,10 @@ from yoke.cli.interactive.prompt.loop import process_prompt_toolkit_prompt
 from yoke.cli.interactive.prompt.turns import run_prompt_turn
 from yoke.cli.interactive.seeding import seed_session
 from yoke.cli.render import InteractiveRenderer, build_console
-from yoke.cli.backend.values import ActiveSessionRef
 from yoke.session.workspace import WorkspaceConflict
 
-from .terminal_daemon_support import ReplyProvider, session_for, terminal as terminal
+from .terminal_daemon_support import ReplyProvider, session_for
+from .terminal_daemon_support import terminal as terminal
 
 
 @pytest.mark.parametrize("command", commands.SLASH_COMMANDS, ids=lambda item: item.name)
@@ -238,6 +239,7 @@ def test_both_frontends_share_preparation_and_stopped_workspace_outcomes(
     fork, run = RuntimeAgent.fork, RuntimeAgent.run
 
     class OutcomeProvider(ReplyProvider):
+        @override
         def complete(self, messages, tools):
             del messages, tools
             raise error
@@ -308,11 +310,10 @@ def test_prompt_turn_tracking_sets_are_independent_defaults():
     assert not second.steered_turn_ids
 
 
-def test_close_quietly_supports_dynamic_adapters_and_preserves_required_failures():
+def test_close_quietly_suppresses_only_optional_failures():
     resource = Mock()
     close_quietly(resource)
     resource.close.assert_called_once_with()
-    close_quietly(object())
     resource.close.side_effect = ValueError("close failed")
     close_quietly(resource)
     with pytest.raises(ValueError, match="close failed"):

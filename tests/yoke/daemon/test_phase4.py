@@ -12,6 +12,7 @@ import pytest
 from starlette.requests import Request
 
 from yoke.daemon import client
+from yoke.daemon.app_state import DaemonAppState
 from yoke.daemon.lifecycle import DaemonLifecycle
 from yoke.daemon.paths import DaemonPaths
 from yoke.http.routes.daemon import daemon_restart
@@ -20,11 +21,12 @@ from yoke.storage.errors import database_open_error
 from yoke.storage.schema import DatabaseError, check_schema
 
 
-def request_for(lifecycle):
+def request_for(lifecycle, *, socket=None):
+    state = DaemonAppState(lifecycle=lifecycle, socket=socket)
     return Request(
         {
             "type": "http",
-            "app": SimpleNamespace(state=SimpleNamespace(daemon=lifecycle)),
+            "app": SimpleNamespace(state=SimpleNamespace(yoke_daemon=state)),
         }
     )
 
@@ -154,8 +156,7 @@ def test_status_reports_phase_and_consistent_busy_reasons(tmp_path):
         lifecycle.bind_busy_probe(probe)
         lifecycle.begin_mutation()
         lifecycle.request_stop_when_idle()
-        request = request_for(lifecycle)
-        request.app.state.daemon_socket = "test.sock"
+        request = request_for(lifecycle, socket="test.sock")
         request.app.state.session_service = SimpleNamespace(
             store=SimpleNamespace(database=SimpleNamespace(path=tmp_path / "yoke.db"))
         )
@@ -183,6 +184,7 @@ def test_daemon_status_command_shows_phase_and_busy_reasons(
 ):
     import typer
     from typer.testing import CliRunner
+
     from yoke.cli.daemon_app import daemon_app
 
     paths = DaemonPaths(tmp_path, short_socket_dir)

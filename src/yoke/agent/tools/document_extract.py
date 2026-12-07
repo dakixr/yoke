@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import functools
 import html
 import importlib
 import re
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
+from typing import Concatenate, override
 
 from pydantic import Field
 
@@ -33,6 +36,21 @@ TEXT_EXTENSIONS = {
     ".yaml",
     ".yml",
 }
+
+
+def _guarded[**P](
+    extract: Callable[Concatenate[Path, P], str],
+) -> Callable[Concatenate[Path, P], str]:
+    """Turn any extractor failure into an inline error note for the model."""
+
+    @functools.wraps(extract)
+    def run(path: Path, *args: P.args, **kwargs: P.kwargs) -> str:
+        try:
+            return extract(path, *args, **kwargs)
+        except Exception as exc:  # noqa: BLE001 - a broken document becomes a note, not a tool failure
+            return f"[Error extracting {path.name}: {str(exc)[:160]}]"
+
+    return run
 
 
 def _read_utf8_best_effort(path: Path) -> str:
@@ -64,6 +82,7 @@ def _is_probably_binary(path: Path) -> bool:
     return (textish / len(sample)) < 0.75
 
 
+@_guarded
 def _extract_docx(path: Path) -> str:
     try:
         document_module = importlib.import_module("docx")
@@ -74,52 +93,47 @@ def _extract_docx(path: Path) -> str:
             paragraph_tags=("w:p",),
         )
 
-    try:
-        doc = document_module.Document(path)
-        lines: list[str] = []
-        for paragraph in doc.paragraphs:
-            if paragraph.text.strip():
-                lines.append(paragraph.text)
-        for table in doc.tables:
-            for row in table.rows:
-                row_text = " | ".join(cell.text.strip() for cell in row.cells)
-                if row_text.strip():
-                    lines.append(row_text)
-        for section in doc.sections:
-            for paragraph in section.header.paragraphs:
-                if paragraph.text.strip():
-                    lines.append(f"[HEADER] {paragraph.text}")
-            for paragraph in section.footer.paragraphs:
-                if paragraph.text.strip():
-                    lines.append(f"[FOOTER] {paragraph.text}")
-        return "\n".join(lines) if lines else f"[No text detected in {path.name}]"
-    except Exception as exc:
-        return f"[Error extracting {path.name}: {str(exc)[:160]}]"
+    doc = document_module.Document(path)
+    lines = [paragraph.text for paragraph in doc.paragraphs if paragraph.text.strip()]
+    for table in doc.tables:
+        for row in table.rows:
+            row_text = " | ".join(cell.text.strip() for cell in row.cells)
+            if row_text.strip():
+                lines.append(row_text)
+    for section in doc.sections:
+        lines.extend(
+            f"[HEADER] {paragraph.text}"
+            for paragraph in section.header.paragraphs
+            if paragraph.text.strip()
+        )
+        lines.extend(
+            f"[FOOTER] {paragraph.text}"
+            for paragraph in section.footer.paragraphs
+            if paragraph.text.strip()
+        )
+    return "\n".join(lines) if lines else f"[No text detected in {path.name}]"
 
 
+@_guarded
 def _extract_xlsx(path: Path) -> str:
     try:
         openpyxl_module = importlib.import_module("openpyxl")
     except ImportError:
         return _extract_xlsx_xml(path)
 
-    try:
-        workbook = openpyxl_module.load_workbook(path, data_only=True)
-        lines: list[str] = []
-        for sheet_name in workbook.sheetnames:
-            worksheet = workbook[sheet_name]
-            lines.append(f"Sheet: {sheet_name}")
-            for row in worksheet.iter_rows(values_only=True):
-                row_text = " | ".join(
-                    "" if value is None else str(value) for value in row
-                )
-                if row_text.strip():
-                    lines.append(row_text)
-        return "\n".join(lines) if lines else f"[No text detected in {path.name}]"
-    except Exception as exc:
-        return f"[Error extracting {path.name}: {str(exc)[:160]}]"
+    workbook = openpyxl_module.load_workbook(path, data_only=True)
+    lines: list[str] = []
+    for sheet_name in workbook.sheetnames:
+        worksheet = workbook[sheet_name]
+        lines.append(f"Sheet: {sheet_name}")
+        for row in worksheet.iter_rows(values_only=True):
+            row_text = " | ".join("" if value is None else str(value) for value in row)
+            if row_text.strip():
+                lines.append(row_text)
+    return "\n".join(lines) if lines else f"[No text detected in {path.name}]"
 
 
+@_guarded
 def _extract_pdf(path: Path) -> str:
     try:
         import pdfplumber
@@ -128,18 +142,16 @@ def _extract_pdf(path: Path) -> str:
             "[Missing dependency: pdfplumber. Install with `pip install pdfplumber`.]"
         )
 
-    try:
-        lines: list[str] = []
-        with pdfplumber.open(path) as pdf:
-            for index, page in enumerate(pdf.pages, start=1):
-                text = page.extract_text()
-                if text:
-                    lines.append(f"Page {index}:\n{text}")
-        return "\n\n".join(lines) if lines else f"[No text detected in {path.name}]"
-    except Exception as exc:
-        return f"[Error extracting {path.name}: {str(exc)[:160]}]"
+    lines: list[str] = []
+    with pdfplumber.open(path) as pdf:
+        for index, page in enumerate(pdf.pages, start=1):
+            text = page.extract_text()
+            if text:
+                lines.append(f"Page {index}:\n{text}")
+    return "\n\n".join(lines) if lines else f"[No text detected in {path.name}]"
 
 
+@_guarded
 def _extract_pptx(path: Path) -> str:
     try:
         pptx_module = importlib.import_module("pptx")
@@ -150,116 +162,105 @@ def _extract_pptx(path: Path) -> str:
             paragraph_tags=("a:p",),
         )
 
-    try:
-        presentation = pptx_module.Presentation(str(path))
-        lines: list[str] = []
-        for index, slide in enumerate(presentation.slides, start=1):
-            lines.append(f"Slide {index}:")
-            for shape in slide.shapes:
-                text = getattr(shape, "text", "")
-                if isinstance(text, str) and text.strip():
-                    lines.append(text)
-        return "\n".join(lines) if lines else f"[No text detected in {path.name}]"
-    except Exception as exc:
-        return f"[Error extracting {path.name}: {str(exc)[:160]}]"
+    presentation = pptx_module.Presentation(str(path))
+    lines: list[str] = []
+    for index, slide in enumerate(presentation.slides, start=1):
+        lines.append(f"Slide {index}:")
+        for shape in slide.shapes:
+            text = getattr(shape, "text", "")
+            if isinstance(text, str) and text.strip():
+                lines.append(text)
+    return "\n".join(lines) if lines else f"[No text detected in {path.name}]"
 
 
+@_guarded
 def _extract_image(path: Path) -> str:
     try:
         easyocr_module = importlib.import_module("easyocr")
     except ImportError:
         return "[Missing dependency: easyocr. Install with `pip install easyocr`.]"
 
-    try:
-        reader = easyocr_module.Reader(["en"], gpu=False)
-        results = reader.readtext(str(path))
-        text = "\n".join(item[1] for item in results if len(item) > 1)
-        return text if text.strip() else f"[No text detected in {path.name}]"
-    except Exception as exc:
-        return f"[Error extracting {path.name}: {str(exc)[:160]}]"
+    reader = easyocr_module.Reader(["en"], gpu=False)
+    results = reader.readtext(str(path))
+    text = "\n".join(item[1] for item in results if len(item) > 1)
+    return text if text.strip() else f"[No text detected in {path.name}]"
 
 
+@_guarded
 def _extract_office_xml(
     path: Path,
     *,
     member_names: tuple[str, ...],
     paragraph_tags: tuple[str, ...],
 ) -> str:
-    try:
-        with zipfile.ZipFile(path) as archive:
-            lines: list[str] = []
-            for member_name in archive.namelist():
-                lowered = member_name.lower()
-                if not any(token in lowered for token in member_names):
-                    continue
-                raw = archive.read(member_name).decode("utf-8", errors="replace")
-                text = raw
-                for tag in paragraph_tags:
-                    text = text.replace(f"</{tag}>", "\n")
-                text = html.unescape(
-                    "".join(
-                        ch if ch.isprintable() or ch == "\n" else " " for ch in text
-                    )
-                )
-                compact = re.sub(r"<[^>]+>", " ", text)
-                compact = re.sub(r"[ \t]+", " ", compact)
-                compact = re.sub(r"\n{2,}", "\n", compact).strip()
-                if compact:
-                    lines.append(compact)
-        return "\n".join(lines) if lines else f"[No text detected in {path.name}]"
-    except Exception as exc:
-        return f"[Error extracting {path.name}: {str(exc)[:160]}]"
+    with zipfile.ZipFile(path) as archive:
+        lines: list[str] = []
+        for member_name in archive.namelist():
+            lowered = member_name.lower()
+            if not any(token in lowered for token in member_names):
+                continue
+            raw = archive.read(member_name).decode("utf-8", errors="replace")
+            text = raw
+            for tag in paragraph_tags:
+                text = text.replace(f"</{tag}>", "\n")
+            text = html.unescape(
+                "".join(ch if ch.isprintable() or ch == "\n" else " " for ch in text)
+            )
+            compact = re.sub(r"<[^>]+>", " ", text)
+            compact = re.sub(r"[ \t]+", " ", compact)
+            compact = re.sub(r"\n{2,}", "\n", compact).strip()
+            if compact:
+                lines.append(compact)
+    return "\n".join(lines) if lines else f"[No text detected in {path.name}]"
 
 
+@_guarded
 def _extract_xlsx_xml(path: Path) -> str:
-    try:
-        with zipfile.ZipFile(path) as archive:
-            shared_strings: list[str] = []
-            if "xl/sharedStrings.xml" in archive.namelist():
-                shared_raw = archive.read("xl/sharedStrings.xml").decode(
-                    "utf-8", errors="replace"
+    with zipfile.ZipFile(path) as archive:
+        shared_strings: list[str] = []
+        if "xl/sharedStrings.xml" in archive.namelist():
+            shared_raw = archive.read("xl/sharedStrings.xml").decode(
+                "utf-8", errors="replace"
+            )
+            shared_strings = [
+                html.unescape(re.sub(r"<[^>]+>", " ", match)).strip()
+                for match in re.findall(
+                    r"<t[^>]*>(.*?)</t>", shared_raw, flags=re.DOTALL
                 )
-                shared_strings = [
-                    html.unescape(re.sub(r"<[^>]+>", " ", match)).strip()
-                    for match in re.findall(
-                        r"<t[^>]*>(.*?)</t>", shared_raw, flags=re.DOTALL
-                    )
-                ]
+            ]
 
-            lines: list[str] = []
-            for member_name in sorted(archive.namelist()):
-                if not member_name.startswith(
-                    "xl/worksheets/"
-                ) or not member_name.endswith(".xml"):
-                    continue
-                sheet_raw = archive.read(member_name).decode("utf-8", errors="replace")
-                lines.append(f"Sheet: {Path(member_name).stem}")
-                for row_match in re.findall(
-                    r"<row[^>]*>(.*?)</row>", sheet_raw, flags=re.DOTALL
+        lines: list[str] = []
+        for member_name in sorted(archive.namelist()):
+            if not member_name.startswith("xl/worksheets/") or not member_name.endswith(
+                ".xml"
+            ):
+                continue
+            sheet_raw = archive.read(member_name).decode("utf-8", errors="replace")
+            lines.append(f"Sheet: {Path(member_name).stem}")
+            for row_match in re.findall(
+                r"<row[^>]*>(.*?)</row>", sheet_raw, flags=re.DOTALL
+            ):
+                values: list[str] = []
+                for cell_match in re.findall(
+                    r"<c([^>]*)>(.*?)</c>", row_match, flags=re.DOTALL
                 ):
-                    values: list[str] = []
-                    for cell_match in re.findall(
-                        r"<c([^>]*)>(.*?)</c>", row_match, flags=re.DOTALL
-                    ):
-                        attrs, body = cell_match
-                        value_match = re.search(r"<v>(.*?)</v>", body, flags=re.DOTALL)
-                        if value_match is None:
-                            continue
-                        value = html.unescape(value_match.group(1)).strip()
-                        if ' t="s"' in attrs and value.isdigit():
-                            index = int(value)
-                            value = (
-                                shared_strings[index]
-                                if 0 <= index < len(shared_strings)
-                                else value
-                            )
-                        values.append(value)
-                    row_text = " | ".join(value for value in values if value)
-                    if row_text:
-                        lines.append(row_text)
-        return "\n".join(lines) if lines else f"[No text detected in {path.name}]"
-    except Exception as exc:
-        return f"[Error extracting {path.name}: {str(exc)[:160]}]"
+                    attrs, body = cell_match
+                    value_match = re.search(r"<v>(.*?)</v>", body, flags=re.DOTALL)
+                    if value_match is None:
+                        continue
+                    value = html.unescape(value_match.group(1)).strip()
+                    if ' t="s"' in attrs and value.isdigit():
+                        index = int(value)
+                        value = (
+                            shared_strings[index]
+                            if 0 <= index < len(shared_strings)
+                            else value
+                        )
+                    values.append(value)
+                row_text = " | ".join(value for value in values if value)
+                if row_text:
+                    lines.append(row_text)
+    return "\n".join(lines) if lines else f"[No text detected in {path.name}]"
 
 
 EXTRACTORS = {
@@ -291,6 +292,7 @@ class ExtractFileContextTool(WorkspaceTool):
     path: str = Field(min_length=1)
     max_chars: int = Field(default=20_000, ge=500, le=200_000)
 
+    @override
     def execute(self) -> dict[str, object]:
         """Extract content from the file and return it."""
         try:
@@ -339,5 +341,5 @@ class ExtractFileContextTool(WorkspaceTool):
             if truncated:
                 result["truncated"] = True
             return result
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - tool failures are returned to the model as error results
             return self._error(str(exc), path=self.path)

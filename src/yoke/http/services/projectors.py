@@ -3,29 +3,33 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from contextlib import suppress
 from pathlib import Path
 
 from yoke.agent.interruptions import is_interruption_notice
-from yoke.agent.models import ConversationEntry
-from yoke.agent.models import Message
-from yoke.agent.models import MessageImageURLContentPart
-from yoke.agent.models import MessageLocalImageContentPart
-from yoke.agent.models import MessageTextContentPart
+from yoke.agent.models import (
+    ConversationEntry,
+    Message,
+    MessageImageURLContentPart,
+    MessageLocalImageContentPart,
+    MessageTextContentPart,
+)
 from yoke.agent.session_tree import SessionTree
 from yoke.agent.tool_context import legacy_tool_context_entry_ids
-from yoke.http.models.session import AssistantProjectedMessage
-from yoke.http.models.session import ControlProjectedMessage
-from yoke.http.models.session import ImageContent
-from yoke.http.models.session import ProjectedContent
-from yoke.http.models.session import ProjectedMessage
-from yoke.http.models.session import TextContent
-from yoke.http.models.session import ToolCallSummary
-from yoke.http.models.session import TurnSummaryInfo
-from yoke.http.models.session import ToolProjectedMessage
-from yoke.http.models.session import TreeEntryInfo
-from yoke.http.models.session import UserProjectedMessage
+from yoke.http.models.session import (
+    AssistantProjectedMessage,
+    ControlProjectedMessage,
+    ImageContent,
+    ProjectedContent,
+    ProjectedMessage,
+    TextContent,
+    ToolCallSummary,
+    ToolProjectedMessage,
+    TreeEntryInfo,
+    TurnSummaryInfo,
+    UserProjectedMessage,
+)
 from yoke.session.admissions import INPUT_ID_METADATA_KEY
-
 
 PUBLIC_CHAT_EXCLUDED_KINDS = frozenset(
     {"instruction", "memory_snapshot", "tool_context"}
@@ -180,10 +184,9 @@ def project_message_content(message: Message | None) -> list[ProjectedContent]:
 
             uri = part.data_url
             if uri is None:
-                try:
+                # A missing legacy file remains explicitly unavailable.
+                with suppress(OSError, ValueError):
                     uri = local_image_to_data_url(part.path)
-                except (OSError, ValueError):
-                    pass  # A missing legacy file remains explicitly unavailable.
             content.append(ImageContent(name=Path(part.path).name, uri=uri))
         elif isinstance(part, MessageImageURLContentPart):
             content.append(

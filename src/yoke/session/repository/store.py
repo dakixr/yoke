@@ -20,8 +20,6 @@ from yoke.session.repository.paths import (
 )
 from yoke.session.repository.table import EntryTopology, SessionTable
 from yoke.session.repository.tree import _resolve_saved_conversation_tree
-from yoke.session.repository.tree_index import SessionTreeIndex
-from yoke.session.repository.tree_writer import SessionTreeWriter
 from yoke.session.repository.utils import (
     database_path_for,
     default_session_directory,
@@ -63,13 +61,6 @@ class SessionStore:
         self.database_path = database_path or database_path_for(self.directory)
         self.database: Database = open_database(self.database_path, migrate=migrate)
         self._table = SessionTable(self.database)
-        self._tree_writer = SessionTreeWriter(self._table)
-        self.save_tree_delta = self._tree_writer.save_tree_delta
-        self.save_entry_metadata = self._tree_writer.save_entry_metadata
-        self.save_indexed_tree_navigation = (
-            self._tree_writer.save_indexed_tree_navigation
-        )
-        self.save_indexed_entry_metadata = self._tree_writer.save_indexed_entry_metadata
         self._maintenance_lock = threading.Lock()
         self._last_maintenance_at = float("-inf")
 
@@ -83,7 +74,7 @@ class SessionStore:
             raise ValueError(f"Unsupported session schema version: {record.version}.")
         return record
 
-    def save(
+    def save(  # noqa: PLR0913 - public store API; callers pass each field by keyword
         self,
         session_id: str,
         messages: builtins.list[Message],
@@ -102,7 +93,6 @@ class SessionStore:
         ),
         context_window_tokens: int | None = None,
         existing_record: SessionRecord | None = None,
-        tree_index: SessionTreeIndex | None = None,
     ) -> SessionRecord:
         """Save a session record, appending entries when the tree proves it."""
         validate_session_id(session_id)
@@ -115,7 +105,6 @@ class SessionStore:
             messages,
             conversation_entries=conversation_entries,
             leaf_id=leaf_id,
-            tree_index=tree_index,
         )
         record = existing.model_copy(
             update={
@@ -134,12 +123,7 @@ class SessionStore:
                 "created_at": existing.created_at or now,
                 "updated_at": now,
                 "last_user_message_at": last_user_message_at(
-                    existing.last_user_message_at,
-                    (
-                        resolved.appended_entries
-                        if resolved.appended_entries is not None
-                        else resolved.entries
-                    ),
+                    existing.last_user_message_at, resolved.entries
                 ),
                 "root": normalize_root(root) or existing.root,
                 "title": normalize_title(title) or existing.title,
@@ -158,22 +142,66 @@ class SessionStore:
                 ),
             }
         )
+        record.stamp_tree_revision(self._table.write_record(record, existing=existing))
+        return record
+
+    def save_indexed_tree_navigation(
+        self,
+        session_id: str,
+        *,
+        existing_record: SessionRecord,
+        leaf_id: str,
+        appended_entries: tuple[ConversationEntry, ...] = (),
+        active_skills: builtins.list[ActiveSkill] | None = None,
+        clear_context_usage: bool = True,
+    ) -> SessionRecord:
+        """Persist a topology-proven tree checkout without loading old entries."""
+        if existing_record.id != session_id:
+            raise ValueError("Existing session record id does not match save id.")
+        updates: dict[str, object] = {
+            "leaf_id": leaf_id,
+            "updated_at": timestamp(),
+            "last_user_message_at": last_user_message_at(
+                existing_record.last_user_message_at,
+                appended_entries,
+            ),
+        }
+        if clear_context_usage:
+            updates["context_usage"] = None
+        if active_skills is not None:
+            updates["active_skills"] = list(active_skills)
+        record = existing_record.model_copy(update=updates)
         record.stamp_tree_revision(
-            self._table.write_record(
-                record, existing=existing, appended=resolved.appended_entries
+            self._table.append_tree(
+                record,
+                updates,
+                appended_entries,
+                expected_tree_rev=existing_record.tree_revision,
+                require_existing=True,
             )
         )
-        if resolved.appended_entries:
-            record.conversation_entries.extend(resolved.appended_entries)
-        if tree_index is not None:
-            if resolved.appended_entries is None:
-                tree_index.replace(record.conversation_entries, record.leaf_id)
-            else:
-                tree_index.commit_append(
-                    record.conversation_entries,
-                    record.leaf_id,
-                    resolved.appended_entries,
-                )
+        return record
+
+    def save_indexed_entry_metadata(
+        self,
+        session_id: str,
+        entry: ConversationEntry,
+        *,
+        existing_record: SessionRecord,
+    ) -> SessionRecord:
+        """Persist one proven entry metadata update without loading the tree."""
+        if existing_record.id != session_id:
+            raise ValueError("Existing session record id does not match save id.")
+        record = existing_record.model_copy(update={"updated_at": timestamp()})
+        record.stamp_tree_revision(
+            self._table.replace_entry_metadata(
+                record,
+                entry,
+                ["updated_at"],
+                expected_tree_rev=existing_record.tree_revision,
+                require_existing=True,
+            )
+        )
         return record
 
     def list_index_entries(
@@ -250,20 +278,6 @@ class SessionStore:
         """Return whether a persisted session exists."""
         validate_session_id(session_id)
         return self._table.exists(session_id)
-
-    def update_index(
-        self, record: SessionRecord, *, entry_count: int | None = None
-    ) -> bool:
-        """No-op kept for API compatibility: the session row is the index."""
-        del record, entry_count
-        return True
-
-    def update_index_metadata(
-        self, record: SessionRecord, *, entry_count: int | None = None
-    ) -> bool:
-        """No-op kept for API compatibility: the session row is the index."""
-        del record, entry_count
-        return True
 
     def update_metadata(
         self,

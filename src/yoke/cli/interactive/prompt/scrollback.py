@@ -12,14 +12,16 @@ from typing import Literal, Protocol, cast
 from rich.console import Console
 from rich.text import Text
 
-from yoke.cli.render import print_scrollback_agent
-from yoke.cli.render import print_scrollback_commentary
-from yoke.cli.render import print_scrollback_error
-from yoke.cli.render import print_scrollback_notice
-from yoke.cli.render import print_scrollback_tool
-from yoke.cli.render import print_scrollback_user
-from yoke.cli.render import print_scrollback_warning
-from yoke.cli.render import print_tool_response_divider
+from yoke.cli.render import (
+    print_scrollback_agent,
+    print_scrollback_commentary,
+    print_scrollback_error,
+    print_scrollback_notice,
+    print_scrollback_tool,
+    print_scrollback_user,
+    print_scrollback_warning,
+    print_tool_response_divider,
+)
 from yoke.cli.runtime.terminal_output_gate import is_fullscreen_output_suppressed
 
 ScrollbackKind = Literal[
@@ -45,6 +47,32 @@ class ScrollbackItem:
     kind: ScrollbackKind
     text: str = ""
     failed: bool = False
+
+
+class TerminalSize(Protocol):
+    """Terminal dimensions reported by a prompt-toolkit output."""
+
+    @property
+    def columns(self) -> int:
+        """Return the terminal width in cells."""
+        ...
+
+
+class SizedOutput(Protocol):
+    """Output that can report the current terminal size."""
+
+    def get_size(self) -> TerminalSize:
+        """Return the current terminal size."""
+        ...
+
+
+class ScrollbackApp(Protocol):
+    """The part of a prompt-toolkit application that scrollback needs."""
+
+    @property
+    def output(self) -> SizedOutput:
+        """Return the application's terminal output."""
+        ...
 
 
 class ScrollbackSink(Protocol):
@@ -99,7 +127,7 @@ class BatchedScrollback:
         if loop is not None and wakeup is not None and not loop.is_closed():
             loop.call_soon_threadsafe(wakeup.set)
 
-    async def run(self, app) -> None:
+    async def run(self, app: ScrollbackApp) -> None:
         """Drain pending records until the application requests shutdown."""
         self._loop = asyncio.get_running_loop()
         self._wakeup = asyncio.Event()
@@ -117,7 +145,7 @@ class BatchedScrollback:
             if self.pending_count:
                 self._wakeup.set()
 
-    async def flush(self, app) -> None:
+    async def flush(self, app: ScrollbackApp) -> None:
         """Write all records currently queued before application shutdown."""
         while self.pending_count:
             if is_fullscreen_output_suppressed():
@@ -153,7 +181,7 @@ class BatchedScrollback:
         with self._pending_lock:
             return len(self._pending)
 
-    async def _flush_one_batch(self, app) -> None:
+    async def _flush_one_batch(self, app: ScrollbackApp) -> None:
         flush_lock = self._flush_lock
         if flush_lock is None:
             return

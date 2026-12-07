@@ -14,7 +14,7 @@ import pytest
 
 from yoke.daemon import client, instance
 from yoke.daemon.paths import DaemonPaths
-from yoke.daemon.transport import TcpEndpoint, async_client, client_options
+from yoke.daemon.transport import TcpEndpoint, async_client, sync_client
 
 
 def test_discovery_selects_recorded_tcp_port_and_authenticates(
@@ -62,11 +62,12 @@ def test_discovery_selects_recorded_tcp_port_and_authenticates(
     assert client.find_daemon(paths) is None
 
 
-def test_unix_options_keep_socket_transport_without_token(tmp_path):
-    options = client_options(tmp_path / "daemon.sock")
-    assert options["base_url"] == "http://yoke/api/v1/"
-    assert isinstance(options["transport"], httpx.HTTPTransport)
-    assert "headers" not in options
+def test_unix_client_keeps_socket_transport_without_token(tmp_path):
+    with sync_client(tmp_path / "daemon.sock") as http:
+        assert http.base_url == "http://yoke/api/v1/"
+        assert isinstance(http._transport, httpx.HTTPTransport)
+        assert "authorization" not in http.headers
+        assert http._trust_env is False
 
 
 def test_async_tcp_requests_use_token():

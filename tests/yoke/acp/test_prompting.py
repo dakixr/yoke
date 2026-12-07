@@ -8,9 +8,9 @@ import pytest
 from acp import RequestError
 from acp import schema as s
 
+from tests.yoke.http.test_attachment_continuation import png
 from yoke.acp.prompting import decode_prompt
 from yoke.agent.attachments import MAX_ATTACHMENT_BYTES, attachment_name
-from tests.yoke.http.test_attachment_continuation import png
 
 
 def resource(data: bytes = b"data", *, name: str = "file.bin") -> dict:

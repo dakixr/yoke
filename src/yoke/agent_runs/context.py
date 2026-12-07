@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+import json
+import os
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-import json
-import os
 from typing import TYPE_CHECKING
 
 from yoke.agent_runs.protocol import ENVIRONMENT_KEY, RegistrationError, request
 from yoke.agent_runs.records import Owner
 
 if TYPE_CHECKING:
+    from yoke.agent.tools.base import LocalTool
     from yoke.agent_runs.registry import AgentRunRegistry
 
 
@@ -117,7 +118,7 @@ def current_binding(environment: Mapping[str, str] | None = None) -> Binding | N
 
 
 @contextmanager
-def bind_binding(binding: Binding | None) -> Iterator[None]:
+def bind_binding(binding: Binding | None) -> Generator[None]:
     token = _BINDING.set(binding)
     try:
         yield
@@ -126,7 +127,7 @@ def bind_binding(binding: Binding | None) -> Iterator[None]:
 
 
 @contextmanager
-def bind_host(registry: AgentRunRegistry, *, session_id: str | None) -> Iterator[None]:
+def bind_host(registry: AgentRunRegistry, *, session_id: str | None) -> Generator[None]:
     capability = registry.capability(Owner(session_id=session_id))
     try:
         with bind_binding(Binding(token=capability, registry=registry)):
@@ -136,7 +137,7 @@ def bind_host(registry: AgentRunRegistry, *, session_id: str | None) -> Iterator
 
 
 @contextmanager
-def batch_attempt(task_id: str, attempt: int, run_id: str) -> Iterator[None]:
+def batch_attempt(task_id: str, attempt: int, run_id: str) -> Generator[None]:
     token = _BATCH.set((task_id, attempt))
     run_token = _BATCH_RUN_ID.set(run_id)
     try:
@@ -162,18 +163,18 @@ def batch_metadata() -> dict[str, object]:
     )
 
 
-def tool_binding(tools: Mapping[str, object]) -> Binding | None:
+def tool_binding(tools: Mapping[str, LocalTool]) -> Binding | None:
     """Find the bound host in a tool set, not through a child-supplied session ID."""
+    from yoke.agent.tools.command_process import CommandProcessManager
     from yoke.ai.providers.usage_context import current_usage_metric_context
 
     binding = current_binding()
     if binding is not None:
         return replace(binding, temporary=False)
     for tool in tools.values():
-        context = getattr(tool, "_context", {})
-        manager = context.get("command_process_manager")
-        registry = getattr(manager, "agent_runs", None)
-        if registry is not None:
+        manager = tool.binding_value("command_process_manager")
+        if isinstance(manager, CommandProcessManager):
+            registry = manager.agent_runs
             usage = current_usage_metric_context()
             # This executes in the host before a tool worker is started.
             owner = Owner(

@@ -3,10 +3,10 @@
 Uses installed Chrome and isolated in-browser fixtures, never live sessions.
 """
 
+import os
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
-import os
 from pathlib import Path
 from threading import Thread
 

@@ -9,9 +9,9 @@ import pytest
 from acp import schema as s
 from acp.agent.router import build_agent_router
 
-from yoke.acp.bridge import YokeAcpAgent
 from tests.yoke.acp.test_native_input import Connection, ReceiptNative
 from tests.yoke.http.test_attachment_continuation import RecordingProvider, app_for
+from yoke.acp.bridge import YokeAcpAgent
 
 
 async def catalog(*_args):
@@ -56,7 +56,7 @@ def test_restore_reactivates_archived_session(tmp_path, monkeypatch, method):
                     {"sessionId": sid, "cwd": str(tmp_path), "mcpServers": []},
                     False,
                 )
-                assert (await native.data("GET", native.path(sid)))[
+                assert (await native.record("GET", native.path(sid)))[
                     "archivedAt"
                 ] is None
                 listed = await router("session/list", {"cwd": str(tmp_path)}, False)
@@ -156,7 +156,7 @@ def test_standard_lifecycle_config_commands_and_notification_recovery(
                         False,
                     )
                     assert response.stop_reason == "end_turn"
-                assert (await native.data("GET", native.path(session_id)))[
+                assert (await native.record("GET", native.path(session_id)))[
                     "title"
                 ] == "ACP QA"
                 # Missed live events recover from the native pending-input lists.

@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import select
 import sys
+from pathlib import Path
 
 
 def _proc_identity(pid: int) -> tuple[str, str] | None:
@@ -41,13 +41,13 @@ class Worker:
         ):
             return
         pid = self.pid
-        if hasattr(os, "pidfd_open"):
+        if sys.platform == "linux":
             try:
-                self.fd = getattr(os, "pidfd_open")(pid)
+                self.fd = os.pidfd_open(pid)
                 return
-            except OSError:
+            except (AttributeError, OSError):
+                # AttributeError: CPython built without pidfd_open support.
                 pass
-        if sys.platform.startswith("linux"):
             identity = _proc_identity(pid)
             if identity is None or identity[1] in {"Z", "X"}:
                 raise ProcessLookupError("Agent worker exited")
@@ -75,16 +75,15 @@ class Worker:
         elif sys.platform == "darwin" or sys.platform.startswith(
             ("freebsd", "openbsd", "netbsd")
         ):
-            queue = getattr(select, "kqueue")()
+            queue = select.kqueue()
             try:
                 queue.control(
                     [
-                        getattr(select, "kevent")(
+                        select.kevent(
                             pid,
-                            filter=getattr(select, "KQ_FILTER_PROC"),
-                            flags=getattr(select, "KQ_EV_ADD")
-                            | getattr(select, "KQ_EV_ONESHOT"),
-                            fflags=getattr(select, "KQ_NOTE_EXIT"),
+                            filter=select.KQ_FILTER_PROC,
+                            flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                            fflags=select.KQ_NOTE_EXIT,
                         )
                     ],
                     0,

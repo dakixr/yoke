@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import Future
+from contextlib import suppress
 
 
 class WorkerTracker:
@@ -34,10 +35,9 @@ class WorkerTracker:
         loop = asyncio.get_running_loop()
 
         def finished(_done: Future[None]) -> None:
-            try:
+            # No HTTP observer remains after the event loop closes.
+            with suppress(RuntimeError):
                 loop.call_soon_threadsafe(self.release, turn_id)
-            except RuntimeError:
-                pass  # No HTTP observer remains after the event loop closes.
 
         completion.add_done_callback(finished)
 

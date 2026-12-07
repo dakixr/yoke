@@ -1,7 +1,5 @@
 """Regression tests for model configuration persistence."""
 
-# ruff: noqa: D103, S101
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -11,10 +9,11 @@ import pytest
 from yoke.cli.config import CLIArgs
 from yoke.cli.config.providers import prepare_provider_args
 from yoke.cli.models_app import set_default_model
-from yoke.cli.providers.state import apply_session_provider_defaults
-from yoke.cli.providers.state import ProviderSessionState
-from yoke.cli.tools.policy import PiConfig
-from yoke.cli.tools.policy import ToolPolicy
+from yoke.cli.providers.state import (
+    ProviderSessionState,
+    apply_session_provider_defaults,
+)
+from yoke.cli.tools.policy import PiConfig, ToolPolicy
 
 
 def test_set_default_model_preserves_tool_capability_policy(

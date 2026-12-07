@@ -1,27 +1,27 @@
 from __future__ import annotations
 
-# ruff: noqa: D100,D103,S101
-
 from pathlib import Path
 from typing import cast
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-import pytest
 
-from yoke.agent.models import Message
-from yoke.agent.models import MessageImageURL
-from yoke.agent.models import MessageImageURLContentPart
-from yoke.agent.models import MessageTextContentPart
-from yoke.agent.models import ToolCall
-from yoke.agent.models import ToolFunction
+from yoke.agent.models import (
+    Message,
+    MessageImageURL,
+    MessageImageURLContentPart,
+    MessageTextContentPart,
+    ToolCall,
+    ToolFunction,
+)
 from yoke.agent.session_tree import SessionTree
-from yoke.http.app import HttpAppSettings
-from yoke.http.app import create_app
-from yoke.session.queue import PersistedPendingInput
-from yoke.session.queue import PersistedPromptQueue
-from yoke.session.queue import write_prompt_queue_snapshot
-
+from yoke.http.app import HttpAppSettings, create_app
+from yoke.session.queue import (
+    PersistedPendingInput,
+    PersistedPromptQueue,
+    write_prompt_queue_snapshot,
+)
 
 TOKEN = "session-view-test"
 
@@ -41,7 +41,7 @@ def _auth() -> dict[str, str]:
     return {"Authorization": f"Bearer {TOKEN}"}
 
 
-def _state(client: TestClient):  # noqa: ANN202
+def _state(client: TestClient):
     return cast(FastAPI, client.app).state
 
 
@@ -71,7 +71,7 @@ def _legacy_attach_image_tree(*, include_private: bool = True) -> SessionTree:
     return tree
 
 
-def _save_tree(state, session_id: str, tree: SessionTree, root: Path, **kwargs):  # noqa: ANN001,ANN202
+def _save_tree(state, session_id: str, tree: SessionTree, root: Path, **kwargs):
     exported = tree.export_for_persistence()
     record = state.session_service.store.save(
         session_id,
@@ -156,11 +156,6 @@ def test_forced_message_fallback_filters_tool_context_before_pagination(
     if order == "desc":
         public_ids.reverse()
 
-    monkeypatch.setattr(
-        state.session_service.message_index,
-        "page",
-        lambda *_args, **_kwargs: None,
-    )
     seen: list[str] = []
     cursor = None
     responses = []
@@ -223,12 +218,6 @@ def test_small_pages_classify_legacy_tool_context_before_counting(
     expected = [
         entry.id for entry in reversed(exported.entries) if entry.id != private_id
     ]
-    monkeypatch.setattr(
-        state.session_service.message_index,
-        "warm_async",
-        lambda *_args: None,
-    )
-
     seen, bodies = _paginate_messages(client, "cold-legacy", order="desc")
 
     assert seen == expected

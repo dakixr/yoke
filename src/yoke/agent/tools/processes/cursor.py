@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass
 import struct
-
+from dataclasses import dataclass
 
 CURSOR_PREFIX = "pc1_"
 _CURSOR_STRUCT = struct.Struct(">QQQ")

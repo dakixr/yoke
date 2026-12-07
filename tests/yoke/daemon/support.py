@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
@@ -13,11 +14,11 @@ from typing import Any
 import pytest
 
 from tests.short_paths import short_temp_dir
+from yoke.agent_runs.worker import Worker
 from yoke.daemon.client import connect_or_spawn, find_daemon, spawn_options, unix_client
 from yoke.daemon.instance import daemon_alive, read_info
-from yoke.daemon.paths import DaemonPaths
 from yoke.daemon.log import open_spawn_log
-from yoke.agent_runs.worker import Worker
+from yoke.daemon.paths import DaemonPaths
 
 PLUGIN = """
 import os
@@ -101,7 +102,7 @@ class DaemonSandbox:
                 self.observe(data["pid"])
             return data
 
-    def connect(self):  # noqa: ANN201
+    def connect(self):
         try:
             handle = connect_or_spawn(self.paths, timeout=15)
             self.observe(handle.pid)
@@ -111,10 +112,9 @@ class DaemonSandbox:
 
     def observe(self, pid: int) -> None:
         if pid not in self.workers:
-            try:
+            # An already-exited process no longer holds a log handle.
+            with contextlib.suppress(OSError):
                 self.workers[pid] = Worker.open(pid)
-            except OSError:
-                pass  # An already-exited process no longer holds a log handle.
 
     def wait_stopped(self, timeout: float = 8) -> None:
         eventually(lambda: not daemon_alive(self.paths), timeout)
@@ -128,7 +128,7 @@ class DaemonSandbox:
                 with unix_client(find_daemon(self.paths) or self.paths.socket) as http:
                     http.post("daemon/stop", json={"force": True})
             self.wait_stopped()
-        except Exception:  # noqa: BLE001
+        except Exception:
             info = read_info(self.paths)
             if info and daemon_alive(self.paths):
                 # Only the PID published under this sandbox's lifetime lock.

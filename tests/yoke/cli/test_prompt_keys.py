@@ -4,15 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
-from typing import cast
+from typing import Any, cast
 
-from prompt_toolkit.buffer import Buffer
-from prompt_toolkit.buffer import CompletionState
+from prompt_toolkit.buffer import Buffer, CompletionState
 from prompt_toolkit.document import Document
+from prompt_toolkit.key_binding import KeyBindings
 
-from yoke.cli.interactive.completion import SkillMentionCompletion
 from yoke.cli.interactive.common import PromptCliState
+from yoke.cli.interactive.completion import SkillMentionCompletion
 from yoke.cli.interactive.prompt.keys import (
     register_prompt_toolkit_key_bindings,
 )
@@ -93,7 +92,7 @@ def _registered_key_bindings(
         lambda _key_bindings: None,
     )
     register_prompt_toolkit_key_bindings(
-        key_bindings,
+        cast("KeyBindings", key_bindings),
         state=PromptCliState(messages=[], pending_prompts=[]),
         stop_active_turn=lambda: False,
         remove_last_image=lambda: None,
@@ -201,18 +200,17 @@ def test_enter_inserts_skill_mention_without_submitting(monkeypatch) -> None:
 
 
 def test_resume_binding_is_registered_and_described():
-    from yoke.cli.interactive.prompt.keys import BINDINGS, shortcut_notice
-
     from dataclasses import replace
 
     from yoke.cli.backend.session_view import SessionView
+    from yoke.cli.interactive.prompt.keys import BINDINGS, shortcut_notice
 
     bindings = _KeyBindings()
     resumed = []
     state = PromptCliState(messages=[], pending_prompts=[])
     state.view = SessionView(session_id="keys")
     register_prompt_toolkit_key_bindings(
-        bindings,
+        cast("KeyBindings", bindings),
         state=state,
         stop_active_turn=lambda: False,
         remove_last_image=lambda: None,

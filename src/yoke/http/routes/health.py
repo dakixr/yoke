@@ -2,21 +2,22 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi import Depends
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from yoke._version import __version__
+from yoke.daemon.app_state import daemon_state
 from yoke.daemon.build import build_id, protocol_version
 from yoke.daemon.identity import identity_proof
-from yoke.http.models.daemon import DaemonIdentityData, DaemonIdentityResponse
 from yoke.http.auth import require_auth
-from yoke.http.models.capabilities import CapabilitiesData
-from yoke.http.models.capabilities import CapabilitiesResponse
-from yoke.http.models.capabilities import CapabilityLimits
-from yoke.http.models.capabilities import FeatureFlags
-from yoke.http.models.capabilities import HealthData
-from yoke.http.models.capabilities import HealthResponse
-
+from yoke.http.models.capabilities import (
+    CapabilitiesData,
+    CapabilitiesResponse,
+    CapabilityLimits,
+    FeatureFlags,
+    HealthData,
+    HealthResponse,
+)
+from yoke.http.models.daemon import DaemonIdentityData, DaemonIdentityResponse
 
 router = APIRouter()
 
@@ -62,7 +63,7 @@ def daemon_identity(
     token = request.app.state.auth_token
     server = request.scope.get("server")
     if (
-        getattr(request.app.state, "daemon", None) is None
+        daemon_state(request).lifecycle is None
         or not token
         or server is None
         or server[1] is None

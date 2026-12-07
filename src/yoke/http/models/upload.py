@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-
 from yoke.http.models.common import ApiModel
 
 

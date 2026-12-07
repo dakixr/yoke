@@ -150,10 +150,9 @@ def test_wrapper_recursive_root_reference() -> None:
 
 
 def test_full_retention_store_preserves_batch_siblings() -> None:
-    from yoke.mcp_server.results.batch import project_batch
-    from yoke.mcp_server.results.store import ResultStore
+    from yoke.mcp_server.results.store import ResultStore, project_batch
 
-    result = project_batch(
+    result: dict[str, Any] = project_batch(
         {
             "ok": True,
             "run_id": "run",

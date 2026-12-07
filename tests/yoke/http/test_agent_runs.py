@@ -9,8 +9,8 @@ from threading import Event
 from types import SimpleNamespace
 from typing import Any
 
-from fastapi.testclient import TestClient
 import pytest
+from fastapi.testclient import TestClient
 
 from yoke.http.app import HttpAppSettings, create_app
 
@@ -75,11 +75,8 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return app, loaded
 
 
-def runtime(registry: Registry | None = None) -> Any:
-    manager = SimpleNamespace(agent_runs=registry) if registry is not None else None
-    host = SimpleNamespace(manager=manager, foreground_running=True)
-    host.process_manager = lambda: host.manager
-    return host
+def runtime(registry: Registry) -> Any:
+    return SimpleNamespace(agent_run_registry=lambda: registry, foreground_running=True)
 
 
 def test_authenticated_owned_route_and_newest_first(tmp_path, monkeypatch):

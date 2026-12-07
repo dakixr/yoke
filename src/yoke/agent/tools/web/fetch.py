@@ -9,17 +9,18 @@ import time
 import warnings
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Literal
-from typing import Protocol
+from typing import Literal, Protocol, override
 from urllib.parse import urlparse
 
 from pydantic import Field
 
 from yoke._tls import tls_verification_enabled
 from yoke.agent.tools.base import LocalTool
-from yoke.agent.tools.web.common import http_user_agent
-from yoke.agent.tools.web.common import ReadableHTMLParser
-from yoke.agent.tools.web.common import source_type_for
+from yoke.agent.tools.web.common import (
+    ReadableHTMLParser,
+    http_user_agent,
+    source_type_for,
+)
 from yoke.agent.tools.web.search import web_search as keyless_web_search
 
 DEFAULT_FETCH_LIMIT = 20_000
@@ -128,6 +129,7 @@ class WebSearchTool(LocalTool):
     max_results: int = Field(default=10, ge=1, le=50)
     timeout_s: int = Field(default=30, ge=1, le=180)
 
+    @override
     def execute(self) -> dict[str, object]:
         """Run the search unless this turn has been cancelled."""
         if self._is_cancel_requested():
@@ -156,6 +158,7 @@ class WebFetchTool(LocalTool):
     limit: int = Field(default=DEFAULT_FETCH_LIMIT, ge=1, le=MAX_FETCH_LIMIT)
     timeout_s: int = Field(default=30, ge=1, le=180)
 
+    @override
     def execute(self) -> dict[str, object]:
         """Fetch the URL and return one character page."""
         try:
@@ -170,7 +173,7 @@ class WebFetchTool(LocalTool):
                 resource = self._fetch_resource(url)
                 _cache_resource(key, resource)
             return self._page(resource)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - tool failures are returned to the model as error results
             return {"ok": False, "error": str(exc), "url": self.url}
 
     def _fetch_resource(self, url: str) -> FetchedResource:
@@ -233,7 +236,7 @@ class WebFetchTool(LocalTool):
                     message=r".*Couldn't find ffmpeg or avconv.*",
                     category=RuntimeWarning,
                 )
-                from markitdown import MarkItDown  # type: ignore[import-not-found]
+                from markitdown import MarkItDown
 
             converter = MarkItDown()
         except ImportError:
@@ -250,12 +253,7 @@ class WebFetchTool(LocalTool):
                 file_extension=".html",
                 url=self.url.strip(),
             )
-        content = (
-            getattr(converted, "text_content", None)
-            or getattr(converted, "markdown", None)
-            or str(converted)
-        )
-        return str(content), True
+        return converted.markdown or str(converted), True
 
     def _page(self, resource: FetchedResource) -> dict[str, object]:
         total_chars = len(resource.content)
