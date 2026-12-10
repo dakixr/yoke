@@ -211,7 +211,7 @@ def test_convert_messages_keeps_complete_tool_turn_outputs() -> None:
 
     assert [item.get("type") for item in input_items] == [
         None,
-        None,
+        "message",
         "function_call",
         "function_call_output",
         None,

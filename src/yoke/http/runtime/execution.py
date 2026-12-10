@@ -407,7 +407,9 @@ class TurnExecutor:
         usage_update = execution.context_usage.capture(
             event, payload, turn_id=execution.turn_id, input_id=execution.admission.id
         )
-        if event == "model_end" and usage_update is not None:
+        if event in {"model_end", "context_usage"} and usage_update is not None:
+            # Estimates persist too: after compaction they are the only fresh
+            # reading, and a mid-turn reload must not restore the older one.
             with self.persistence.lock:
                 if not execution.retired_event.is_set():
                     execution.context_usage.persist_latest(

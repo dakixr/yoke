@@ -120,8 +120,20 @@ The bridge advertises `/compact`, `/info`, `/title`, `/model`, `/skill`, `/ps`,
 `/agents`, `/mcp` and `/shortcuts`. A prompt that consists of exactly one of
 these commands runs the matching daemon operation. Any other prompt goes to the
 model. Compaction progress appears as a `think` tool call, because ACP has no
-compaction notification. If compaction fails or leaves work undone, the result
-says so instead of reporting success.
+compaction notification. Each compaction gets its own tool call, including the
+several that can happen inside one prompt. An automatic compaction stays in
+progress after its summary is written and completes only once Yoke has
+replaced the history with it. If compaction fails or leaves work undone, the
+result says so instead of reporting success.
+
+### Token usage
+
+The prompt response carries `usage`: the sum of the provider-reported input,
+output, reasoning and cache tokens over every model response in that prompt.
+It is absent when the provider reported no usage. The context meter
+(`usage_update`) is separate and shows the size of the next request. Yoke saves
+its estimate after each compaction, so a reload during a turn does not bring
+back the pre-compaction reading.
 
 ### Client MCP servers
 

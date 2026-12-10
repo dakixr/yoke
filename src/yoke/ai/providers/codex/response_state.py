@@ -213,6 +213,20 @@ def output_items_from_message(message: Message) -> list[ResponseItem]:
     return items
 
 
+def typed_assistant_message(item: dict[str, object]) -> dict[str, object]:
+    """Spell out ``type: "message"`` on assistant text items.
+
+    ``message`` is the Responses default, so the model sees the same input.
+    Relays such as CLIProxyAPI decide whether a request without
+    ``previous_response_id`` replaces their stored transcript by looking for
+    assistant ``message`` items. Without the explicit type, a request that
+    carries only a compaction handoff is merged into the pre-compaction history.
+    """
+    if item.get("role") == "assistant" and "type" not in item:
+        return {"type": "message", **item}
+    return item
+
+
 def visible_items_from_output(
     output_items: list[ResponseItem],
 ) -> list[ResponseItem]:
@@ -222,14 +236,15 @@ def visible_items_from_output(
         parsed = parse_output_item(raw_item)
         match parsed:
             case MessageOutputItem(role=role, texts=texts):
-                visible.append(
-                    {
-                        "role": role,
-                        "content": [
-                            {"type": "output_text", "text": text} for text in texts
-                        ],
-                    }
-                )
+                message: ResponseItem = {
+                    "role": role,
+                    "content": [
+                        {"type": "output_text", "text": text} for text in texts
+                    ],
+                }
+                # Same shape the Codex converter gives assistant input items, so
+                # the exact-prefix continuity check still matches.
+                visible.append(typed_assistant_message(message))
             case FunctionCallOutputItem(
                 call_id=call_id, name=name, arguments=arguments
             ):

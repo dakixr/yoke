@@ -42,7 +42,11 @@ def _anchored_chain() -> tuple[CodexResponseChain, dict[str, object]]:
 
 def _extended(first: dict[str, object], **overrides: object) -> dict[str, object]:
     retained = cast(list[dict[str, Any]], first["input"])
-    reply = {"role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}
+    reply = {
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": "ok"}],
+    }
     return _payload(*retained, reply, _user("next"), **overrides)
 
 

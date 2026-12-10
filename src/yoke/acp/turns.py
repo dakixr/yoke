@@ -15,6 +15,7 @@ from yoke._json import is_mapping
 from yoke.acp.prompting import decode_prompt
 from yoke.acp.state import ActiveTurn
 from yoke.acp.tools import ToolCallProjector
+from yoke.acp.usage import TurnUsage
 
 if TYPE_CHECKING:
     from yoke.acp.bridge import YokeAcpAgent
@@ -181,20 +182,25 @@ async def prompt(
         )
         agent.active[session_id] = work
         tools = ToolCallProjector()
+        usage = TurnUsage()
         reason = "failed"
         try:
             session = await agent.native.data("GET", agent.native.path(session_id))
             location = session.get("location") if isinstance(session, Mapping) else None
             cwd = location.get("directory") if isinstance(location, Mapping) else None
             tools.cwd = cwd if isinstance(cwd, str) else None
+
+            async def observe(event: str, data: Mapping[str, object]) -> None:
+                if event == "session.model.ended":
+                    usage.add_model_end(data)
+                await emit(agent, session_id, event, data, tools)
+
             reason = await agent.native.turn(
-                session_id,
-                decoded,
-                input_id,
-                work,
-                lambda event, data: emit(agent, session_id, event, data, tools),
+                session_id, decoded, input_id, work, observe
             )
-            return s.PromptResponse(stop_reason=cast(s.StopReason, reason))
+            return s.PromptResponse(
+                stop_reason=cast(s.StopReason, reason), usage=usage.acp()
+            )
         finally:
             await _finish_tools(agent, session_id, tools, work, reason)
 

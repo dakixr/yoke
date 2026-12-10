@@ -23,6 +23,12 @@ if TYPE_CHECKING:
     from yoke.acp.bridge import YokeAcpAgent
 
 LOGGER = logging.getLogger(__name__)
+_COMPACTION_STARTED = frozenset(
+    {"session.compaction.started", "session.compaction.summary.started"}
+)
+_COMPACTION_APPLIED = frozenset(
+    {"session.compaction.ended", "session.context.compacted"}
+)
 _PERMISSION_OPTIONS = [
     s.PermissionOption(option_id="allow", name="Allow once", kind="allow_once"),
     s.PermissionOption(option_id="deny", name="Deny", kind="reject_once"),
@@ -62,6 +68,7 @@ class SessionNotifications:
         self.sent: dict[tuple[str, str], dict[str, object]] = {}
         self.requests: dict[tuple[str, str], asyncio.Task[None]] = {}
         self.compactions: dict[str, str] = {}
+        self._compaction_serial = 0
         self.roots: dict[str, str] = {}
         self._hub_subscription = False
 
@@ -205,7 +212,10 @@ class SessionNotifications:
             await self.publish(
                 session_id, {"sessionUpdate": "plan", "entries": entries}
             )
-        elif kind.startswith("session.compaction."):
+        elif (
+            kind.startswith("session.compaction.")
+            or kind == "session.context.compacted"
+        ):
             await self._emit_compaction(session_id, kind, data)
         elif kind in {"session.permission.requested", "session.question.requested"}:
             self._schedule_interaction(session_id, kind, data)
@@ -213,19 +223,32 @@ class SessionNotifications:
     async def _emit_compaction(
         self, session_id: str, kind: str, data: Mapping[str, object]
     ) -> None:
-        started = kind.endswith("started")
-        ended = kind.endswith(("ended", "failed"))
+        """Project one compaction as one tool call.
+
+        A manual compaction is keyed by its operation. An automatic one starts
+        when its summary starts and completes only when the checkpoint is
+        applied (``session.context.compacted``): a finished summary call does
+        not mean the history was replaced. Several automatic compactions in one
+        input each get their own call.
+        """
+        started = kind in _COMPACTION_STARTED
         if started:
-            op_id = data.get("operationID", data.get("inputID", "automatic"))
-            self.compactions[session_id] = f"yoke-compaction:{op_id}"
-        call_id = self.compactions.get(session_id, "yoke-compaction:automatic")
-        status = (
-            "failed"
-            if kind.endswith("failed")
-            else "completed"
-            if ended
-            else "in_progress"
+            operation = data.get("operationID")
+            if operation is None:
+                self._compaction_serial += 1
+                operation = (
+                    f"{data.get('inputID', 'automatic')}:{self._compaction_serial}"
+                )
+            self.compactions[session_id] = f"yoke-compaction:{operation}"
+        call_id = self.compactions.get(session_id)
+        if call_id is None:
+            return  # A terminal event for a compaction this client never saw.
+        summary_failed = kind == "session.compaction.summary.ended" and (
+            data.get("ok") is False
         )
+        failed = kind == "session.compaction.failed" or summary_failed
+        ended = failed or kind in _COMPACTION_APPLIED
+        status = "failed" if failed else "completed" if ended else "in_progress"
         await self.agent.update(
             session_id,
             {

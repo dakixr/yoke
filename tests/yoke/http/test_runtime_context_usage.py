@@ -1,13 +1,21 @@
 from __future__ import annotations
 
+import asyncio
+import threading
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 from yoke.agent.models import ConversationEntry, Message
 from yoke.http.runtime.context_usage import (
+    RuntimeContextUsageState,
     provider_response_context_usage,
     public_context_usage,
 )
+from yoke.http.runtime.execution import TurnExecutor
 from yoke.http.runtime.start import RuntimeAppendPersistence
+from yoke.http.runtime.turns import TurnExecution
 from yoke.session import SessionStore
 
 
@@ -93,3 +101,53 @@ def test_runtime_append_preserves_latest_context_usage(tmp_path: Path) -> None:
     summary = store.summary_record("session")
     assert summary is not None
     assert summary.context_usage == usage
+
+
+def test_estimate_after_compaction_survives_a_mid_turn_reload(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path / "sessions")
+    store.save("session", [Message.user("start")], root=tmp_path)
+    state = RuntimeContextUsageState(max_total_tokens=400_000)
+    execution = SimpleNamespace(
+        count_tool=lambda: None,
+        retired_event=threading.Event(),
+        turn_id=1,
+        admission=SimpleNamespace(id="input-1"),
+        context_usage=state,
+    )
+    runtime = SimpleNamespace(
+        session_id="session",
+        store=store,
+        events=SimpleNamespace(privacy=SimpleNamespace(trace_data=dict)),
+        tool_traces=SimpleNamespace(record_event=lambda *_: None),
+        persistence=SimpleNamespace(lock=nullcontext()),
+        publish=lambda *_: None,
+    )
+    loop = SimpleNamespace(call_soon_threadsafe=lambda *_: None)
+
+    def receive(event: str, payload: dict[str, object]) -> None:
+        TurnExecutor.receive(
+            cast(TurnExecutor, runtime),
+            cast(asyncio.AbstractEventLoop, loop),
+            cast(TurnExecution, execution),
+            event,
+            payload,
+        )
+
+    receive(
+        "model_end",
+        {"iteration": 1, "usage": {"input_tokens": 654_625, "output_tokens": 10}},
+    )
+    receive(
+        "context_usage",
+        {
+            "reason": "compaction",
+            "input_tokens": 42_000,
+            "max_total_tokens": 400_000,
+            "usage_percent": 11,
+        },
+    )
+
+    summary = store.summary_record("session")
+    assert summary is not None
+    assert summary.context_usage is not None
+    assert summary.context_usage["input_tokens"] == 42_000

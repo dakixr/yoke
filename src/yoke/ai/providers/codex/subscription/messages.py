@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from yoke.agent.models import Message
+from yoke.ai.providers.codex.response_state import typed_assistant_message
 from yoke.ai.providers.responses.messages import (
     codex_request_messages as codex_request_messages,
 )
@@ -34,12 +35,13 @@ def convert_messages(
     messages: list[Message],
 ) -> tuple[str, list[dict[str, object]]]:
     """Convert canonical messages to Codex Responses (instructions, input_items)."""
-    return convert_responses_messages(
+    instructions, items = convert_responses_messages(
         messages,
         codex_repair=True,
         inline_later_system=True,
         include_image_detail=False,
     )
+    return instructions, [typed_assistant_message(item) for item in items]
 
 
 def convert_text_message(message: Message) -> dict[str, object]:

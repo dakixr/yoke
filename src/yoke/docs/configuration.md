@@ -40,6 +40,14 @@ yoke providers list       # providers and whether they are ready
 yoke providers doctor     # check credentials and model catalogs
 ```
 
+The `codex` provider labels every assistant text item in a request with
+`"type": "message"`. The Responses API treats that as the default, so the model
+sees the same input. A relay such as CLIProxyAPI uses it to tell a compacted
+history that replaces its stored transcript from a continuation. Without the
+label, a request that carries only a compaction handoff was merged into the
+history Yoke had just dropped, and the provider kept reporting the old context
+size.
+
 The CLI sends your shell environment to the daemon when it attaches, so keys set
 in the shell that runs `yoke` reach the provider. A `.env` file in the workspace
 root adds more variables. Shell values win over `.env` values.

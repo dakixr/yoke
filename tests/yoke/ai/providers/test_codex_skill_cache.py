@@ -135,7 +135,29 @@ def test_projection_without_mid_session_system_context_is_unchanged(
 ) -> None:
     messages = LEADING_ONLY_HISTORIES[name]
 
-    assert convert_messages(messages) == _legacy_convert_messages(messages)
+    instructions, items = convert_messages(messages)
+
+    # The only provider-visible change since the frozen projection is the explicit
+    # default `type: "message"` on assistant text items.
+    assert (instructions, _without_explicit_message_type(items)) == (
+        _legacy_convert_messages(messages)
+    )
+    assert all(
+        item.get("type") == "message"
+        for item in items
+        if item.get("role") == "assistant"
+    )
+
+
+def _without_explicit_message_type(
+    items: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    return [
+        {k: v for k, v in item.items() if not (k == "type" and "role" in item)}
+        if item.get("role") == "assistant"
+        else item
+        for item in items
+    ]
 
 
 def test_mid_session_skill_extends_input_without_changing_instructions() -> None:

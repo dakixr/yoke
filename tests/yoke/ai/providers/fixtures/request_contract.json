@@ -13,7 +13,7 @@
         "x-session": "session-fixed",
         "content-length": "162"
       },
-      "body": "{\"model\":\"model\",\"messages\":[{\"role\":\"system\",\"content\":\"System.\\nKeep order.\"},{\"role\":\"user\",\"content\":\"Hello \u2603\"}],\"reasoning_effort\":\"high\",\"max_tokens\":123}"
+      "body": "{\"model\":\"model\",\"messages\":[{\"role\":\"system\",\"content\":\"System.\\nKeep order.\"},{\"role\":\"user\",\"content\":\"Hello ☃\"}],\"reasoning_effort\":\"high\",\"max_tokens\":123}"
     }
   ],
   "openai:True": [
@@ -60,7 +60,7 @@
         "content-length": "219",
         "content-type": "application/json"
       },
-      "body": "{\"model\":\"glm-5.3-flash\",\"messages\":[{\"role\":\"system\",\"content\":\"System.\\nKeep order.\"},{\"role\":\"user\",\"content\":\"Hello \u2603\"}],\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"clear_thinking\":true},\"reasoning_effort\":\"high\"}"
+      "body": "{\"model\":\"glm-5.3-flash\",\"messages\":[{\"role\":\"system\",\"content\":\"System.\\nKeep order.\"},{\"role\":\"user\",\"content\":\"Hello ☃\"}],\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"clear_thinking\":true},\"reasoning_effort\":\"high\"}"
     }
   ],
   "zai:True": [
@@ -105,7 +105,7 @@
         "x-opencode-session": "session-fixed",
         "content-length": "232"
       },
-      "body": "{\"model\":\"deepseek-v4.1-flash\",\"messages\":[{\"role\":\"system\",\"content\":\"System.\\nKeep order.\"},{\"role\":\"user\",\"content\":\"Hello \u2603\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":65536,\"reasoning_effort\":\"high\"}"
+      "body": "{\"model\":\"deepseek-v4.1-flash\",\"messages\":[{\"role\":\"system\",\"content\":\"System.\\nKeep order.\"},{\"role\":\"user\",\"content\":\"Hello ☃\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":65536,\"reasoning_effort\":\"high\"}"
     }
   ],
   "go-chat:True": [
@@ -154,7 +154,7 @@
         "x-opencode-session": "session-fixed",
         "content-length": "292"
       },
-      "body": "{\"model\":\"muse-spark-1.3-contributor\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Hello \u2603\"}]}],\"store\":false,\"parallel_tool_calls\":false,\"instructions\":\"System.\\nKeep order.\",\"max_output_tokens\":65536,\"reasoning\":{\"effort\":\"high\",\"summary\":\"auto\",\"context\":\"all_turns\"}}"
+      "body": "{\"model\":\"muse-spark-1.3-contributor\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Hello ☃\"}]}],\"store\":false,\"parallel_tool_calls\":false,\"instructions\":\"System.\\nKeep order.\",\"max_output_tokens\":65536,\"reasoning\":{\"effort\":\"high\",\"summary\":\"auto\",\"context\":\"all_turns\"}}"
     }
   ],
   "go-responses:True": [
@@ -207,7 +207,7 @@
         "x-client-request-id": "fixed-id",
         "content-length": "423"
       },
-      "body": "{\"model\":\"gpt-6.1-sol\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Hello \u2603\"}]}],\"text\":{\"verbosity\":\"medium\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"b0e56ad8e12a184628b54f6a97ebc2a52e322ce071a8777e622fd600a7dbd587\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"medium\",\"summary\":\"auto\"},\"instructions\":\"System.\\nKeep order.\"}"
+      "body": "{\"model\":\"gpt-6.1-sol\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Hello ☃\"}]}],\"text\":{\"verbosity\":\"medium\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"b0e56ad8e12a184628b54f6a97ebc2a52e322ce071a8777e622fd600a7dbd587\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"medium\",\"summary\":\"auto\"},\"instructions\":\"System.\\nKeep order.\"}"
     }
   ],
   "codex-http:True": [
@@ -218,17 +218,17 @@
         "accept-encoding": "gzip, deflate",
         "connection": "keep-alive",
         "authorization": "Bearer test",
-        "chatgpt-account-id": "acct-fixed",
         "originator": "yoke",
         "user-agent": "yoke (linux; x86_64)",
         "openai-beta": "responses=experimental",
-        "accept": "text/event-stream",
         "content-type": "application/json",
         "session_id": "b0e56ad8e12a184628b54f6a97ebc2a52e322ce071a8777e622fd600a7dbd587",
         "x-client-request-id": "fixed-id",
-        "content-length": "1089"
+        "chatgpt-account-id": "acct-fixed",
+        "accept": "text/event-stream",
+        "content-length": "1106"
       },
-      "body": "{\"model\":\"gpt-6.1-sol\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Read the file\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Checking\"}]},{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"x\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"file content\\n<checkpoint>\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Inspect\"},{\"type\":\"input_text\",\"text\":\"<image>\"},{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,AAAA\"},{\"type\":\"input_text\",\"text\":\"</image>\"}]}],\"text\":{\"verbosity\":\"medium\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"b0e56ad8e12a184628b54f6a97ebc2a52e322ce071a8777e622fd600a7dbd587\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"medium\",\"summary\":\"auto\"},\"instructions\":\"System.\\nKeep order.\\n\\nSkill instructions.\",\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read a file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]},\"strict\":null}]}"
+      "body": "{\"model\":\"gpt-6.1-sol\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Read the file\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Checking\"}]},{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"x\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"file content\\n<checkpoint>\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Inspect\"},{\"type\":\"input_text\",\"text\":\"<image>\"},{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,AAAA\"},{\"type\":\"input_text\",\"text\":\"</image>\"}]}],\"text\":{\"verbosity\":\"medium\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"b0e56ad8e12a184628b54f6a97ebc2a52e322ce071a8777e622fd600a7dbd587\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"medium\",\"summary\":\"auto\"},\"instructions\":\"System.\\nKeep order.\\n\\nSkill instructions.\",\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read a file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]},\"strict\":null}]}"
     },
     {
       "url": "https://chatgpt.com/backend-api/codex/responses",
@@ -237,18 +237,18 @@
         "accept-encoding": "gzip, deflate",
         "connection": "keep-alive",
         "authorization": "Bearer test",
-        "chatgpt-account-id": "acct-fixed",
         "originator": "yoke",
         "user-agent": "yoke (linux; x86_64)",
         "openai-beta": "responses=experimental",
-        "accept": "text/event-stream",
         "content-type": "application/json",
         "session_id": "b0e56ad8e12a184628b54f6a97ebc2a52e322ce071a8777e622fd600a7dbd587",
         "x-client-request-id": "fixed-id",
+        "chatgpt-account-id": "acct-fixed",
+        "accept": "text/event-stream",
         "x-codex-turn-state": "turn-fixed",
-        "content-length": "1279"
+        "content-length": "1313"
       },
-      "body": "{\"model\":\"gpt-6.1-sol\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Read the file\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Checking\"}]},{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"x\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"file content\\n<checkpoint>\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Inspect\"},{\"type\":\"input_text\",\"text\":\"<image>\"},{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,AAAA\"},{\"type\":\"input_text\",\"text\":\"</image>\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Continue\"}]}],\"text\":{\"verbosity\":\"medium\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"b0e56ad8e12a184628b54f6a97ebc2a52e322ce071a8777e622fd600a7dbd587\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"medium\",\"summary\":\"auto\"},\"instructions\":\"System.\\nKeep order.\\n\\nSkill instructions.\",\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read a file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]},\"strict\":null}],\"client_metadata\":{\"x-codex-turn-state\":\"turn-fixed\"}}"
+      "body": "{\"model\":\"gpt-6.1-sol\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Read the file\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Checking\"}]},{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"x\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"file content\\n<checkpoint>\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Inspect\"},{\"type\":\"input_text\",\"text\":\"<image>\"},{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,AAAA\"},{\"type\":\"input_text\",\"text\":\"</image>\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Continue\"}]}],\"text\":{\"verbosity\":\"medium\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"b0e56ad8e12a184628b54f6a97ebc2a52e322ce071a8777e622fd600a7dbd587\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"medium\",\"summary\":\"auto\"},\"instructions\":\"System.\\nKeep order.\\n\\nSkill instructions.\",\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read a file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]},\"strict\":null}],\"client_metadata\":{\"x-codex-turn-state\":\"turn-fixed\"}}"
     }
   ],
   "codex-ws:False": [
@@ -284,7 +284,7 @@
       }
     },
     {
-      "body": "{\"model\":\"gpt-6.1-sol\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Read the file\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Checking\"}]},{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"x\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"file content\\n<checkpoint>\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Inspect\"},{\"type\":\"input_text\",\"text\":\"<image>\"},{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,AAAA\"},{\"type\":\"input_text\",\"text\":\"</image>\"}]}],\"text\":{\"verbosity\":\"medium\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"b0e56ad8e12a184628b54f6a97ebc2a52e322ce071a8777e622fd600a7dbd587\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"medium\",\"summary\":\"auto\",\"context\":\"all_turns\"},\"instructions\":\"System.\\nKeep order.\\n\\nSkill instructions.\",\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read a file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]},\"strict\":null}],\"type\":\"response.create\"}"
+      "body": "{\"model\":\"gpt-6.1-sol\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Read the file\"}]},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Checking\"}]},{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"x\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"file content\\n<checkpoint>\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Inspect\"},{\"type\":\"input_text\",\"text\":\"<image>\"},{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,AAAA\"},{\"type\":\"input_text\",\"text\":\"</image>\"}]}],\"text\":{\"verbosity\":\"medium\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"b0e56ad8e12a184628b54f6a97ebc2a52e322ce071a8777e622fd600a7dbd587\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"medium\",\"summary\":\"auto\",\"context\":\"all_turns\"},\"instructions\":\"System.\\nKeep order.\\n\\nSkill instructions.\",\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read a file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]},\"strict\":null}],\"type\":\"response.create\"}"
     },
     {
       "body": "{\"model\":\"gpt-6.1-sol\",\"store\":false,\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Continue\"}]}],\"text\":{\"verbosity\":\"medium\"},\"include\":[\"reasoning.encrypted_content\"],\"prompt_cache_key\":\"b0e56ad8e12a184628b54f6a97ebc2a52e322ce071a8777e622fd600a7dbd587\",\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"reasoning\":{\"effort\":\"medium\",\"summary\":\"auto\",\"context\":\"all_turns\"},\"instructions\":\"System.\\nKeep order.\\n\\nSkill instructions.\",\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read a file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]},\"strict\":null}],\"client_metadata\":{\"x-codex-turn-state\":\"turn-fixed\"},\"type\":\"response.create\",\"previous_response_id\":\"resp-fixed\"}"
